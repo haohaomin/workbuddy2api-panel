@@ -7,6 +7,25 @@ import (
 	"testing"
 )
 
+func TestSanitizeBrandScopeDefault(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{}`, "identity"},
+		{`{"features":{"sanitize_brand_scope":""}}`, "identity"},
+		{`{"features":{"sanitize_brand_scope":"  "}}`, "identity"},
+		{`{"features":{"sanitize_brand_scope":"all"}}`, "all"},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			cfg, err := ParseConfig([]byte(tc.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Features.SanitizeBrandScope; got != tc.want {
+				t.Fatalf("sanitize_brand_scope = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestConfigExampleIsValid 守卫仓库根目录的 config.example.json 是合法 JSON、
 // 且能被 Config 结构解析（键名拼错/漏逗号都不会被编译期发现）。
 //
@@ -27,8 +46,8 @@ func TestConfigExampleIsValid(t *testing.T) {
 		t.Fatalf("%s 无法解析为 Config: %v", path, err)
 	}
 	// 新增的对外配置项必须在示例里可见，否则用户只能从 README 反推。
-	if c.Features.SanitizeBrandScope != "all" {
-		t.Errorf("features.sanitize_brand_scope 示例值应为 all，得到 %q", c.Features.SanitizeBrandScope)
+	if c.Features.SanitizeBrandScope != "identity" {
+		t.Errorf("features.sanitize_brand_scope 示例值应为 identity，得到 %q", c.Features.SanitizeBrandScope)
 	}
 	if !c.Features.SanitizeBlacklistFingerprints {
 		t.Error("features.sanitize_blacklist_fingerprints 示例值应为 true")

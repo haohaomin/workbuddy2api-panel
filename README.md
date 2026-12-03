@@ -298,6 +298,10 @@ curl -s http://127.0.0.1:7863/v1/images/strip-watermark   -H "Authorization: Bea
 
 ## 入站安全与模型限流
 
+品牌词改写默认仅作用于 `system` / `developer` 身份消息（`features.sanitize_brand_scope: "identity"`），保留用户、助手及工具消息中的品牌词原文。已有配置若显式设为 `"all"`，仍沿用全角色改写；可在面板切换为 `identity`。配置文件支持 UTF-8 BOM。
+
+账号都因在途请求占满而暂时不可选时，接口返回 `429 pool_busy` 和 `Retry-After: 5`，供客户端等待后重试。代理池默认探测超时为 30 秒，启动预热会先等待一轮代理探测；没有可用代理时，诊断信息会区分未探测、已禁用和不健康节点。
+
 `security.ip_blacklist` 接受一条一个 IP 或 CIDR，面板保存后热生效。命中请求在鉴权和请求日志之前返回 `403 ip_blocked`，不选号、不处罚账号；`/healthz` 与 `/panel/` 保留用于探活和管理。反代部署只有在网关与 Caddy/Docker 处于同机或同私网时才会信任 `X-Forwarded-For` 首段，否则按 TCP 对端地址判断。
 
 打开模型限流映射后，面板的「模型限流映射」页会按域、模型和账号显示 token/积分窗口额度，支持自定义命中动作（暂停或沿降级链改用其他模型）、预览和导出。策略保存在 `model_limits.json`，与 `state_file` 同目录；限流是网关本地策略，命中后重复请求同一模型仍会失败，直到窗口滚动或管理员调整策略。
