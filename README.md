@@ -116,6 +116,20 @@ ghcr.io/haohaomin/workbuddy2api-panel:latest
 
 通过 New API 访问时，使用公网网关地址及 New API 为用户创建的令牌。**WorkBuddy 内部密钥同时用于管理接口，不应分发给普通用户。**
 
+### 模型名与域前缀
+
+请求里的 `model` 可带 `cn:` / `global:` 前缀（`cn:deepseek-v4.1-flash` / `global:deepseek-v4.1-flash`），它是**网关侧的选号协议**，出站前剥掉、上游只认裸名。**未配置模型映射时，不带前缀默认走 cn 域**；`/v1/models` 的条目全部带 `cn:` / `global:` 前缀，没有裸名条目（issue #320）。
+
+两个域是不同站点，模型目录、免费窗口、积分各自独立，同名模型的价格也可能不同。实际倍率以面板当前目录为准，跨域调用需显式指定前缀或模型映射。
+
+客户端只肯发裸名、又想让它走别的域：用 `models.aliases` 配一条映射（面板「模型映射」是同一份配置，键不带前缀＝两域都生效，保存即热生效）：
+
+```
+deepseek-v4.1-flash=global:deepseek-v4.1-flash
+```
+
+改道后这个裸名只走国际站账号；若只是该域账号的在途名额全满，会返回 `429 pool_busy` 和 `Retry-After: 5`，其他不可用原因按实际错误返回。模型别名是单目标映射，直接使用 `global:` 前缀也不会自动回落 cn。需要跨域兜底时，由客户端或上层网关显式选择另一域，并确保模型映射不会再将它改回原域。
+
 ## 🎬 媒体生成：生图 / 改图 / 出视频 / MCP
 
 网关除了对话，还把 WorkBuddy 的**媒体模型**包成 OpenAI 形态的 HTTP 接口，并额外给出一个 **MCP（Model Context Protocol）** 端点——Claude Code / Codex / Cursor / DeepSeekRuntime（DSH）这类 agent 配一行就能拿到「出图 / 出视频」工具，不必自己实现一遍鉴权、轮询和记账。
