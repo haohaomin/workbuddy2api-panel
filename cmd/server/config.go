@@ -1049,9 +1049,12 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	applyEnv(c)
-	applyAuthDirDefault(c)
 	if err := c.normalize(); err != nil {
 		return nil, err
+	}
+	resolveManagedConfigPaths(c, path)
+	if shouldMigrateAuthDir(path) {
+		applyAuthDirDefault(c)
 	}
 	return c, nil
 }
@@ -1169,7 +1172,13 @@ func WriteDefault(path string) (string, error) {
 	key := "sk-" + base64.RawURLEncoding.EncodeToString(raw)
 	c := Default()
 	c.APIKey = key
-	migrateLegacyAuths(c.AuthDir) // 删掉旧 config 后重建也别把老账号丢在程序目录
+	if shouldMigrateAuthDir(path) {
+		migrateLegacyAuths(c.AuthDir) // 删掉旧 config 后重建也别把老账号丢在程序目录
+	} else {
+		// The fork's managed and portable Windows layouts keep auths beside
+		// config.json (or in the current directory), matching prior releases.
+		c.AuthDir = legacyDefaultAuthDir
+	}
 	_ = c.normalize()             // Default() 全合法，normalize 仅补齐 header/idle 超时的展示值
 	out, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
