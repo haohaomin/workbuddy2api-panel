@@ -182,7 +182,7 @@ func (p *Pool) Resume(uid string) bool {
 	return true
 }
 
-// groupMaxRunes 分组标签长度上限。面板输入框同样限 24（与账号备注同口径），
+// groupMaxRunes 分组标签长度上限。面板输入框同样限 24（备注也走同一个上限），
 // 这里是服务端兜底：脚本直接灌超长值会在每次落盘时整份 state.json 变大。
 const groupMaxRunes = 24
 
@@ -204,6 +204,28 @@ func (p *Pool) SetGroup(uid, group string) bool {
 		return true
 	}
 	e.group = group
+	p.dirty.Store(true)
+	return true
+}
+
+// SetRemark 设置账号备注（空串 = 清除，幂等）。与 SetGroup 同形：纯管理维度，
+// 不参与选号 / 计费 / 鉴权；落 state.json，跨浏览器保留。
+// 返回 false 表示账号不存在。
+func (p *Pool) SetRemark(uid, remark string) bool {
+	remark = strings.TrimSpace(remark)
+	if r := []rune(remark); len(r) > groupMaxRunes {
+		remark = string(r[:groupMaxRunes])
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	if e.remark == remark {
+		return true
+	}
+	e.remark = remark
 	p.dirty.Store(true)
 	return true
 }
@@ -902,6 +924,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		DisabledAt:           disabledAtRFC3339(e),
 		Paused:               e.paused,
 		Group:                e.group,
+		Remark:               e.remark,
 		SuccessCount:         e.successCount,
 		ErrTotal:             e.errTotal,
 		CheckinDone:          e.lastCheckinDay == cst.Day(now),
@@ -948,7 +971,104 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 			st.CoolKind = e.coolKind.String()
 		}
 	}
+	st.AuthState = authStateOf(e)
 	return st
+}
+
+// authStateOf 把分散在 disabled/reason/renewDead/sessionDeadFails 的认证状态归一成
+// 一个枚举。监控、面板、告警共用同一判据：不要在别处再解析 reason 文案。
+func authStateOf(e *entry) string {
+	if e.disabled {
+		r := strings.ToLower(e.reason)
+		switch {
+		case strings.Contains(r, "11140"),
+			strings.Contains(r, "restricted"),
+			strings.Contains(r, "unusual activity"),
+			strings.Contains(r, "violat"),
+			strings.Contains(r, "风控"),
+			strings.Contains(r, "违规"),
+			strings.Contains(r, "封禁"):
+			return "restricted"
+		case strings.Contains(r, "session"),
+			strings.Contains(r, "refresh"),
+			strings.Contains(r, "登录"),
+			strings.Contains(r, "token"),
+			strings.Contains(r, "授权"):
+			return "reauth"
+		default:
+			return "disabled"
+		}
+	}
+	if e.renewDead {
+		return "renew_dead"
+	}
+	if e.sessionDeadFails > 0 {
+		return "session_dead"
+	}
+	return "ok"
+}
+
+// AuthSummary 认证债务快照（/healthz 与 5 分钟审计共用）。
+//
+// 口径刻意分开，避免一个数字混掉两类完全不同的处置：
+//   - reauth_required：已禁用且重登能救（仅 session/token 类原因）
+//   - restricted：已禁用且重登无用（上游封禁/风控）
+//   - renew_dead：还能用，但 RT 已死，access token 到期即断
+//   - access_expiring_7d/3d：renew_dead 里剩余寿命 ≤7/3 天（真正的倒计时）
+//   - session_dead：尚未禁用、已累计 401/12153（下一次可能就进 reauth）
+//   - zero_credit / low_credit：额度分层观测（low = 0 < credits < 50）
+type AuthSummary struct {
+	ReauthRequired   int   `json:"reauth_required"`
+	Restricted       int   `json:"restricted"`
+	RenewDead        int   `json:"renew_dead"`
+	AccessExpiring7d int   `json:"access_expiring_7d"`
+	AccessExpiring3d int   `json:"access_expiring_3d"`
+	SessionDead      int   `json:"session_dead"`
+	ZeroCredit       int   `json:"zero_credit"`
+	LowCredit        int   `json:"low_credit"`
+	CreditFloor      int64 `json:"credit_floor"`
+	ReserveCredits   int64 `json:"reserve_credits"`
+}
+
+// AuthSummary 现算，不另存计数器（账号量级只有几十，遍历成本可忽略）。
+func (p *Pool) AuthSummary() AuthSummary {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := AuthSummary{CreditFloor: p.creditFloor, ReserveCredits: p.reserveCredits}
+	now := time.Now()
+	for _, e := range p.byUID {
+		state := authStateOf(e)
+		switch state {
+		case "reauth":
+			out.ReauthRequired++
+		case "restricted":
+			out.Restricted++
+		}
+		if e.disabled {
+			continue
+		}
+		if e.renewDead {
+			out.RenewDead++
+			if exp := accessExpiry(e); !exp.IsZero() {
+				d := exp.Sub(now)
+				if d <= 7*24*time.Hour {
+					out.AccessExpiring7d++
+				}
+				if d <= 3*24*time.Hour {
+					out.AccessExpiring3d++
+				}
+			}
+		}
+		if e.sessionDeadFails > 0 {
+			out.SessionDead++
+		}
+		if e.credits <= 0 {
+			out.ZeroCredit++
+		} else if e.credits < 50 {
+			out.LowCredit++
+		}
+	}
+	return out
 }
 
 // disabledAtRFC3339 把 entry.disabledAt 转成对外字符串（零值返回空，JSON 里省略）。

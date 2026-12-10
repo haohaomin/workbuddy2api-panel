@@ -106,6 +106,14 @@ type Status struct {
 	// AccessExpires access token 到期时刻（零值 = 未知）。RenewDead 时它就是断服时刻，
 	// 面板据此倒计时——「还剩 15 天且救不回来」与「还剩 15 天且能自动续」是两种决策。
 	AccessExpires time.Time `json:"access_expires,omitempty"`
+	// AuthState 机器可读的认证状态，给监控/告警/面板共用，避免各处再解析 reason 文案：
+	//   ok           正常
+	//   renew_dead   RT 已被上游吊销，AT 仍有效（chat 可用，到期即断）
+	//   session_dead 已出现 401/12153 但未到禁用阈值（待重登，仍可能被调度）
+	//   reauth       已因登录态失效被禁用，需人工重新登录
+	//   restricted   上游封禁/风控（11140、unusual activity、违规文书），重登无用
+	//   disabled     其它原因被禁用（人工/未知）
+	AuthState string `json:"auth_state"`
 	// CreditsExpiring / CreditsEarliestExpiry / CreditsEarliestRemaining 描述当前积分中
 	// 的到期压力。CreditsExpiring 是配置窗口内的剩余积分；后两者是全部未来到期批次中
 	// 最早的一批及其剩余量，供 WorkDaddy 同口径的“最早到期优先”路由使用。
@@ -157,7 +165,8 @@ type Status struct {
 	// 「授权/session 终态，需人工 revive」，paused 是「运维临时让位」（多号轮换场景），
 	// 账号本身健康，只是暂不接流量。（吸收上游 fd835df）
 	Paused          bool      `json:"paused,omitempty"`
-	Group           string    `json:"group,omitempty"` // 运维分组标签（空 = 未分组），见 entry.group
+	Group           string    `json:"group,omitempty"`  // 运维分组标签（空 = 未分组），见 entry.group
+	Remark          string    `json:"remark,omitempty"` // 运维备注（空 = 无备注），见 entry.remark
 	SuccessCount    int64     `json:"success_count,omitempty"`
 	ErrTotal        int64     `json:"err_total,omitempty"`
 	LastSuccessTime time.Time `json:"last_success,omitempty"`
@@ -291,7 +300,10 @@ type entry struct {
 	paused bool
 	// group 运维自定义分组标签（面板手填，纯管理维度：不参与选号 / 计费 / 鉴权，
 	// 只用于面板按组筛选与组内批量操作）。空 = 未分组。持久化（state.json）。
-	group  string
+	group string
+	// remark 帐号备注（面板手填，纯管理维度：不参与选号 / 计费 / 鉴权）。
+	// 落 state.json，跨浏览器保留；空 = 无备注。
+	remark string
 	reason string
 	// 模型规则（面板「模型规则」页）：一批模型的黑/白名单，挂到账号上即刻影响选号。
 	// ruleIDs 是持久化的引用（落 state.json）；*Deny/*Allow 是 recomputeRulesLocked
@@ -612,6 +624,7 @@ type stateAccount struct {
 	Disabled         bool    `json:"disabled"`
 	Paused           bool    `json:"paused,omitempty"`
 	Group            string  `json:"group,omitempty"`
+	Remark           string  `json:"remark,omitempty"`
 	// ModelRules 该账号挂的模型规则 id（持久化；规则本体在 stateFile.ModelRules）。
 	ModelRules   []string  `json:"model_rules,omitempty"`
 	Reason       string    `json:"reason,omitempty"`
