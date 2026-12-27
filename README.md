@@ -114,6 +114,12 @@ ghcr.io/haohaomin/workbuddy2api-panel:latest
 
 支持 `POST /v1/chat/completions`、`POST /v1/responses` 和 `POST /v1/messages`。客户端若自动补 `/v1`，填写根地址即可。
 
+面板「客户端接入」页可为 Claude Code、Codex CLI、OpenCode 等生成配置片段，由用户复制或下载后并入客户端配置，不会直接修改客户端文件。Codex 原生模型目录使用 `GET /codex/models`。
+
+Responses 支持 `store:true` 和 `previous_response_id` 续接，以及查询、取消和删除已存响应。状态只保存在当前进程内，重启后丢失，不跨实例共享；默认不保存，无 WebSocket 传输。可选 `server.pseudo_stream:true` 会先聚合完整回答再输出 SSE，适合需要完整结果再交付的客户端，但会增加首字等待时间。
+
+`panel.path` 可自定义面板入口（默认 `/panel`，重启生效），根路径不再自动跳转。修改后使用新路径访问，反向代理也需同步调整；API 地址和 `/healthz` 不变。
+
 通过 New API 访问时，使用公网网关地址及 New API 为用户创建的令牌。**WorkBuddy 内部密钥同时用于管理接口，不应分发给普通用户。**
 
 ### 模型名与域前缀
@@ -129,6 +135,19 @@ deepseek-v4.1-flash=global:deepseek-v4.1-flash
 ```
 
 改道后这个裸名只走国际站账号；若只是该域账号的在途名额全满，会返回 `429 pool_busy` 和 `Retry-After: 5`，其他不可用原因按实际错误返回。模型别名是单目标映射，直接使用 `global:` 前缀也不会自动回落 cn。需要跨域兜底时，由客户端或上层网关显式选择另一域，并确保模型映射不会再将它改回原域。
+
+`models.routes` 提供有序模型路由规则，可将裸模型名固定到指定域。`session_sticky.smart_ttl` 默认开启，根据按模型统计的缓存有效期调整会话粘性 TTL；可关闭自动调整或通过 `session_sticky.model_ttl` 手动覆盖。
+
+### 账号调度与积分管理
+
+账号池支持多选、批量暂停与恢复选号，记住鉴权状态筛选；积分到期分布按账号和剩余天数展示。可用、已暂停和已禁用账号分别统计，禁用账号的冻结积分不计入可用汇总。
+
+- `pool.daily_credit_limit`：每账号每日积分预算，默认 `0` 关闭。
+- `pool.reserve_credits_by_uid`：按账号覆盖保留积分阈值；`pool.reserve_credits_soft` 只阻止新会话，允许已有会话继续，默认关闭。
+- `pool.expiring_today_first`：开启临期积分硬优先路由；`pool.expiring_first_days` 可设置 1–7 天窗口。
+- 模型规则可按 N 日内积分到期同步挂入或摘除账号；告警支持积分到期提醒与额度池使用率阈值。
+
+到期桶分布在两次余额刷新之间是本地近似，实际积分以刷新后的上游返回为准。用量页增加会话成本和吐字速率统计，数字单位可切换英文或中文。
 
 ## 🎬 媒体生成：生图 / 改图 / 出视频 / MCP
 
@@ -314,6 +333,8 @@ curl -s http://127.0.0.1:7863/v1/images/strip-watermark   -H "Authorization: Bea
 
 品牌词改写默认仅作用于 `system` / `developer` 身份消息（`features.sanitize_brand_scope: "identity"`），保留用户、助手及工具消息中的品牌词原文。已有配置若显式设为 `"all"`，仍沿用全角色改写；可在面板切换为 `identity`。配置文件支持 UTF-8 BOM。
 
+可选 `features.redact_enabled` 在发送 prompt 前将匹配的敏感内容替换为占位符，并在响应中还原，默认关闭；自定义词表和例外使用 `redact_words`、`redact_allow`。`features.hosted_web_search_enabled` 控制网关托管的联网搜索，默认开启。
+
 账号都因在途请求占满而暂时不可选时，接口返回 `429 pool_busy` 和 `Retry-After: 5`，供客户端等待后重试。代理池默认探测超时为 30 秒，启动预热会先等待一轮代理探测；没有可用代理时，诊断信息会区分未探测、已禁用和不健康节点。
 
 `security.ip_blacklist` 接受一条一个 IP 或 CIDR，面板保存后热生效。命中请求在鉴权和请求日志之前返回 `403 ip_blocked`，不选号、不处罚账号；`/healthz` 与 `/panel/` 保留用于探活和管理。反代部署只有在网关与 Caddy/Docker 处于同机或同私网时才会信任 `X-Forwarded-For` 首段，否则按 TCP 对端地址判断。
@@ -334,11 +355,15 @@ curl -s http://127.0.0.1:7863/v1/images/strip-watermark   -H "Authorization: Bea
 
 `features.login_bind_proxy` 默认开启：添加账号时从代理池选择一个启用节点，优先健康节点；登录请求走该出口，账号保存后固定绑定到同一节点。没有启用节点或关闭此开关时登录走直连；有启用节点但都不健康时仍尝试代理，失败会报告代理错误。此开关保存后热生效。
 
-面板账号池的「导出账号」按钮对应 `GET /panel/api/accounts/export`，需要面板鉴权，返回含 access token / refresh token 的 JSON；文件可直接提交到另一实例的 `POST /panel/api/import/cockpit`。导出只含凭据和账号基本信息，不含暂停、禁用、分组、备注等运行态，请按敏感凭据保管。错误汇总支持在浏览器本机标记和隐藏已读行，不会删除日志环，也不会改变服务端错误统计。
+面板账号池的「导出账号」按钮对应 `GET /panel/api/accounts/export`，需要面板鉴权，可导出含 access token / refresh token、分组和备注的 JSON 或 ZIP，也可按账号子集导出。导入支持逐项勾选和覆盖 / 跳过重复账号，覆盖时优先保留本地非空备注；写入前保存批次备份，可在面板整批回滚。暂停、禁用、冷却等运行态不随导出迁移，文件没有口令加密，请按敏感凭据保管。错误汇总支持按时间窗口、级别和问题域聚合，并在服务端确认已读。
 
 账号备注与分组保存在服务端运行状态中，换浏览器后仍可见；账号池可把当前筛选结果导出为不含凭据的状态 CSV。每日任务历史按真实尝试写入 `data/task-history/`（随 `state_file` 目录移动），面板任务页可按账号或任务查看记录。
 
 面板概况新增「今日救援」，展示 narration / toolonly / starved 的续写救援总次数，悬停可看分类；计数保存在进程内，跨天或重启后归零。`features.narration_enabled=false` 可关闭预告式收尾救援（默认开启，热生效）。每次救援会增加一次上游调用与上下文费用；自动续写指令使用「内部续写指令·非用户输入」中性前缀，既让模型能区分真实用户输入，又不暴露项目或网关名称。排查未触发的原因时，可设置 `WB2API_RESCUE_TRACE=1` 启用原因码日志。
+
+`features.toolonly_enabled=false` 可单独关闭工具续写救援；声明 `SendToUser` 外发工具的 Agent 会话自动豁免合成续写。上游断流、显式中止和不完整工具参数会记录为失败或中断，避免 HTTP 200 已提交后仍误计成功。
+
+代理池支持出口信息、地区分组及固定地区绑定，故障时只在同地区切换；也支持 `warp://` 节点。设备令牌可通过文件、按账号目录或内存 API 接入，配置可热生效；可选的官方 SDK 供给器默认关闭，需要自行提供 SDK 和兼容运行环境，安装包及 Docker 镜像不会附带这些组件。详见 [设备令牌接入说明](scripts/device-token/README.md)。
 
 ## 配置与数据
 

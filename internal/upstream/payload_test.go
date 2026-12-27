@@ -272,7 +272,7 @@ func TestPrepareBodyOptRequestedVsEffectiveEffort(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, req, eff := prepareBodyOpt([]byte(c.body), false, true, c.efforts, defaults, nil, "", nil, "", "", false, 0, "", "")
+			_, req, eff := prepareBodyOpt([]byte(c.body), false, true, c.efforts, defaults, nil, "", nil, "", "", false, 0, "", "", "")
 			if req != c.wantReq {
 				t.Errorf("requested=%q want %q（客户端原始档位）", req, c.wantReq)
 			}
@@ -973,5 +973,23 @@ func TestNormalizeToolPatternsDropsNulCodePoint(t *testing.T) {
 				t.Fatalf("pattern disturbed: %q", got)
 			}
 		})
+	}
+}
+
+// TestPrepareBodyDropsClientOnlyFields hub 4b38c0b55 / 1ac984749：store 与
+// prompt_cache_retention 是 OpenAI 客户端侧提示，不改写清掉就原样发给上游。
+func TestPrepareBodyDropsClientOnlyFields(t *testing.T) {
+	in := `{"model":"deepseek-v4.1-flash","stream":false,"store":true,"prompt_cache_retention":"24h","messages":[{"role":"user","content":"hi"}]}`
+	var obj map[string]any
+	if err := json.Unmarshal(PrepareBodyOpt([]byte(in), false), &obj); err != nil {
+		t.Fatalf("out not json: %v", err)
+	}
+	for _, k := range []string{"store", "prompt_cache_retention"} {
+		if _, has := obj[k]; has {
+			t.Fatalf("%s 应被剔除，出站仍带: %v", k, obj[k])
+		}
+	}
+	if obj["model"] != "deepseek-v4.1-flash" || obj["messages"] == nil {
+		t.Fatalf("其余字段被误伤: %v", obj)
 	}
 }
