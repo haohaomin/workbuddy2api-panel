@@ -98,15 +98,16 @@ test -f scripts/docker-updater/agent.py
 
    前两项应分别输出 `enabled`、`active`。socket 返回中应有 `"deployment":"docker_agent"` 和 `"can_install":true`（JSON 空格可能不同）。**宿主机接口成功还不够**，继续确认：
 
-   - 刷新 WorkBuddy 面板，用非空内部 API Key 登录；「配置 → 版本与更新」应提示 Docker 网页更新，不再提示“容器部署请拉取新镜像”。
+   - 刷新 WorkBuddy 面板，用非空内部 API Key 登录。「配置 → 版本与更新」应显示「Docker 镜像（GHCR）」和 `ghcr.io/haohaomin/workbuddy2api-panel:latest`。面板在宿主机更新服务离线时也会显示这个地址，请看错误提示和检查结果判断是否能拉取镜像。
    - 点击「检查更新」，等到检查完成。已有新版时，应显示新镜像已下载、可立即更新；没有新版时显示已是最新，这不算故障。检查会下载镜像，但不会安装。
-   - 如需接口验收，使用管理员鉴权请求 `GET /panel/api/update`，应返回 `deployment: docker_agent`、`can_install: true` 且没有 `last_error`。不要把内部 API Key 分发给普通用户。
+   - 如需接口验收，使用管理员鉴权请求 `GET /panel/api/update`，应返回 `deployment: docker_agent`、`channel: docker`、`can_install: true` 且没有 `last_error`。面板会补充 `channel` 和 `image_source`，宿主机的 `/status` 可以没有这两个字段。不要把内部 API Key 分发给普通用户。
    - 真正点击「立即更新」后，等待面板重连，核对版本、账号和一次 API 调用。检查/下载成功不等于已经完成升级。
 
    宿主机服务正常但网页不可用时，先检查 `WB2A_DOCKER_UPDATER_SOCKET`、socket 目录挂载和实际 GID；不要反复升级镜像来代替接线。
 
 ## 网页使用及更新行为
 
+- **更新通道**显示宿主机 Docker 拉取镜像的来源。如需代理，请在宿主机配置 Docker 代理。面板会隐藏只适用于 GitHub Release 安装包的代理、镜像前缀和连通性测试。
 - **检查更新**：后台下载 GHCR `latest`，使用镜像 ID 判断是否有更新。期间当前容器继续运行，网页显示下载状态。GitHub Release 与镜像构建独立，Docker 判断不借用桌面端版本号。
 - **立即更新**：安装上次检查已下载的固定镜像，不会在点击时偷偷换成另一版。若下载后又发布了新版，重新点“检查更新”即可刷新候选。若运行中的容器被人工更换过，需要重新检查。
 - **重建及验证**：只对指定服务执行 `compose up -d --no-deps --no-build --pull never --force-recreate`，保留配置中已有卷；切换时有短暂中断。网页自动重连，即使关闭面板自动刷新也会继续查询更新进度。

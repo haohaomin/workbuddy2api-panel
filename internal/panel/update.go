@@ -60,8 +60,6 @@ func (p *Panel) installUpdate(w http.ResponseWriter, r *http.Request) {
 func (p *Panel) dockerUpdateSnapshot(ctx context.Context) updater.Status {
 	s, err := p.cfg.DockerUpdater.Request(ctx, "status")
 	s.CurrentVersion = p.cfg.Version
-	s.Deployment = "docker_agent"
-	s.InstallHint = "Docker 网页更新：检查时下载最新镜像，确认后重建本服务；启动失败尝试回滚。仅支持手动更新。"
 	if err != nil {
 		s.LastError, s.CanInstall = err.Error(), false
 		s.Phase = "unavailable"
@@ -99,6 +97,10 @@ func (p *Panel) dockerUpdateAction(w http.ResponseWriter, r *http.Request, actio
 // 超时，看不出是 DNS / TCP / TLS / 等响应头 / 镜像路径哪一段。这里两条路各发一个
 // 极短请求，把「通不通 + 类目 + 耗时」直接摆到面板上。
 func (p *Panel) probeUpdate(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.DockerUpdater != nil {
+		writeErr(w, http.StatusNotImplemented, "Docker 镜像由宿主机拉取，请使用「检查更新」验证镜像通道；代理请在宿主机 Docker 中配置。")
+		return
+	}
 	if p.cfg.Updater == nil {
 		writeErr(w, http.StatusNotImplemented, "update api not available")
 		return

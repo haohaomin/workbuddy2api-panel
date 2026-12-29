@@ -1100,6 +1100,7 @@ const UPDATE_CHANNEL_LABEL = {
   'proxy': '代理',
   'mirror': '镜像',
   'mirror+proxy': '镜像 + 代理',
+  'docker': 'Docker 镜像（GHCR）',
 };
 const UPDATE_ERROR_ADVICE = {
   'dns': '域名解析失败：检查容器 DNS（可用 dns_servers）与出站策略。',
@@ -1115,11 +1116,14 @@ const UPDATE_ERROR_ADVICE = {
 function renderUpdateChannel(update) {
   const el = $('updateChannel');
   if (!el) return;
-  const bits = ['通道：' + (UPDATE_CHANNEL_LABEL[update.channel] || update.channel || '未知')];
-  if (update.proxy_host) bits.push('代理 ' + update.proxy_host);
-  if (update.mirror) bits.push('镜像 ' + update.mirror);
+  const docker = update.deployment === 'docker_agent';
+  const channel = docker ? 'docker' : update.channel;
+  const bits = ['通道：' + (UPDATE_CHANNEL_LABEL[channel] || channel || '未知')];
+  if (docker && update.image_source) bits.push(update.image_source);
+  if (!docker && update.proxy_host) bits.push('代理 ' + update.proxy_host);
+  if (!docker && update.mirror) bits.push('镜像 ' + update.mirror);
   el.textContent = bits.join(' · ');
-  const advice = UPDATE_ERROR_ADVICE[update.last_error_kind];
+  const advice = !docker && UPDATE_ERROR_ADVICE[update.last_error_kind];
   if (advice) {
     el.textContent += ' ｜ 上次失败[' + update.last_error_kind + ']：' + advice;
     el.style.color = 'var(--warn)';
@@ -1131,6 +1135,7 @@ function renderUpdateChannel(update) {
 // 测试连通性：分别探「版本元数据」与「资产下载」两条路，把结果逐行摆出来。
 // 检查更新只回答「有没有新版本」，通道坏的时候它给不出「坏在哪一段」。
 async function probeUpdateChannel() {
+  if (updateData?.deployment === 'docker_agent') return;
   const button = $('btnUpdateProbe');
   const out = $('updateProbeOut');
   button.disabled = true;
@@ -1157,12 +1162,22 @@ async function probeUpdateChannel() {
 }
 
 function renderUpdateCapabilities() {
-  const supported = !!updateData?.can_install && updateData?.deployment !== 'docker_agent';
+  const docker = updateData?.deployment === 'docker_agent';
+  const supported = !!updateData?.can_install && !docker;
   $('updateInstallHint').textContent = updateData?.install_hint || '当前部署不支持网页安装，请通过原部署方式更新。';
   for (const id of ['updateAutoEnabled', 'updateAutoTime']) {
     const el = $(id);
     el.disabled = !supported || !!updateData?.installing || el.dataset?.environmentManaged === 'true';
     el.title = !supported ? '此设置在当前部署中不生效' : '';
+  }
+  // 宿主机 Docker 负责拉取镜像，面板里的下载设置和探测只适用于 Release 安装包。
+  $('updateDownloadSettings').hidden = docker;
+  $('btnUpdateProbe').hidden = docker;
+  if (docker) $('updateProbeOut').hidden = true;
+  const fields = $('cfgForm').elements;
+  for (const name of ['update_proxy', 'update_mirror', 'update_proxy_from_env']) {
+    const el = fields?.[name];
+    if (el) el.disabled = docker || el.dataset?.environmentManaged === 'true';
   }
 }
 
@@ -3090,7 +3105,7 @@ function collectConfig() {
   for (const [name, path] of Object.entries(CFG_MAP)) {
     const el = f.elements[name];
     if (!el) continue;
-    if (name.startsWith('update_auto_') && el.disabled) continue;
+    if (path[0] === 'update' && el.disabled) continue;
     let v;
     if (el.type === 'checkbox') v = el.checked;
     else if (el.type === 'number') { v = el.value.trim() === '' ? undefined : Number(el.value); }

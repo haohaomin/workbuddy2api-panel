@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/misakano7545/workbuddy2api-panel/internal/updater"
@@ -19,6 +20,7 @@ func TestUpdateAPIRequiresAuthentication(t *testing.T) {
 		{http.MethodGet, "/panel/api/update"},
 		{http.MethodPost, "/panel/api/update/check"},
 		{http.MethodPost, "/panel/api/update/install"},
+		{http.MethodPost, "/panel/api/update/probe"},
 	} {
 		p := newTestPanel()
 		rec := httptest.NewRecorder()
@@ -113,7 +115,10 @@ vm.runInContext(src.slice(src.indexOf('const CFG_MAP ='), src.indexOf('/* Go 时
   assert.equal(nodes.get('updateInstallHint').textContent, '请在桌面窗口更新');
   ctx.$('cfgForm').elements = {
     update_auto_enabled: Object.assign(nodes.get('updateAutoEnabled'), {type:'checkbox', checked:true}),
-    update_auto_time: Object.assign(nodes.get('updateAutoTime'), {type:'time', value:'04:00'})
+    update_auto_time: Object.assign(nodes.get('updateAutoTime'), {type:'time', value:'04:00'}),
+    update_proxy: {type:'text', value:'', disabled:true},
+    update_mirror: {type:'text', value:'', disabled:true},
+    update_proxy_from_env: {type:'checkbox', checked:true, disabled:true}
   };
   assert.strictEqual(ctx.collectConfig().update, undefined, 'saving unrelated settings preserves unsupported update config');
   ctx.renderUpdateStatus({...response, can_install:true});
@@ -128,6 +133,10 @@ vm.runInContext(src.slice(src.indexOf('const CFG_MAP ='), src.indexOf('/* Go 时
     update_available:true, can_install:true, latest_image:'sha256:abcdef1234567890'});
   assert.equal(nodes.get('updateNote').textContent, '发现新版本 镜像 abcdef123456');
   assert.equal(nodes.get('btnUpdateInstall').hidden, false, 'Docker image comparison works without a release version');
+  assert.equal(nodes.get('updateChannel').textContent, '通道：Docker 镜像（GHCR）', 'legacy agent without channel must not show unknown');
+  assert.equal(nodes.get('btnUpdateProbe').hidden, true, 'binary download probe does not test Docker pulls');
+  assert.equal(nodes.get('updateDownloadSettings').hidden, true);
+  assert.strictEqual(ctx.collectConfig().update, undefined, 'Docker does not save inactive binary proxy settings');
   const knownResponse = response;
   for (const current_version of ['dev', 'vdev', '', 'v1.2.3', 'v2026.11.3', '2026.11.1.0905']) {
     response = {current_version, current_known:false, latest_version:'2026.11.1.905',
@@ -169,8 +178,17 @@ vm.runInContext(src.slice(src.indexOf('const CFG_MAP ='), src.indexOf('/* Go 时
     assert.equal(nodes.get('btnUpdateRelease').hidden, true);
     assert.equal(toasts.at(-1)[0], '当前已是最新版本');
   }
-  response = {...knownResponse, current_known:true};
+  response = {...knownResponse, current_known:true, channel:'proxy', proxy_host:'localhost:8080'};
   await ctx.checkForUpdates();
+  assert(nodes.get('updateChannel').textContent.includes(response.proxy_host));
+  assert.equal(nodes.get('btnUpdateProbe').hidden, false);
+  assert.equal(nodes.get('updateDownloadSettings').hidden, false);
+  assert.equal(ctx.$('cfgForm').elements.update_proxy.disabled, false);
+  ctx.$('cfgForm').elements.update_proxy.dataset = {environmentManaged:'true'};
+  ctx.renderUpdateCapabilities();
+  assert.equal(ctx.$('cfgForm').elements.update_proxy.disabled, true, 'environment-managed proxy stays read-only');
+  assert.strictEqual(ctx.collectConfig().update.proxy, undefined);
+  assert.strictEqual(ctx.collectConfig().update.mirror, '', 'editable mirror can still be cleared');
   assert.equal(nodes.get('navUpdate').hidden, false);
   assert.equal(nodes.get('btnUpdateInstall').hidden, false);
   assert.equal(toasts.at(-1)[0], '发现新版本 v' + response.latest_version);
@@ -178,8 +196,10 @@ vm.runInContext(src.slice(src.indexOf('const CFG_MAP ='), src.indexOf('/* Go 时
   ctx.renderUpdateStatus(response.status);
   assert.equal(nodes.get('btnUpdateInstall').disabled, true);
   assert.equal(nodes.get('btnUpdateCheck').disabled, true);
-  response = {deployment:'docker_agent', current_version:'dev', can_install:true, checking:true, message:'正在下载镜像'};
+  response = {deployment:'docker_agent', current_version:'dev', can_install:true, checking:true, message:'正在下载镜像',
+    channel:'docker', image_source:'ghcr.io/haohaomin/workbuddy2api-panel:latest'};
   ctx.renderUpdateStatus(response);
+  assert(nodes.get('updateChannel').textContent.includes(response.image_source));
   assert.equal(nodes.get('updateNote').textContent, '正在下载镜像');
   assert.equal(nodes.get('btnUpdateCheck').disabled, true);
   assert.equal(nodes.get('updateAutoTime').disabled, true, 'Docker never enables the native daily schedule');
@@ -201,10 +221,12 @@ vm.runInContext(src.slice(src.indexOf('const CFG_MAP ='), src.indexOf('/* Go 时
   assert(nodes.get('updateNote').textContent.includes('重连'));
   assert.equal(timers.size, 1, 'transient disconnect keeps polling');
   fail = false;
-  response = {...response, installing:false, phase:'unavailable', can_install:false};
+  response = {...response, installing:false, phase:'unavailable', can_install:false, last_error:'无法连接 Docker 更新服务'};
   await tick();
+  assert(nodes.get('updateNote').textContent.includes(response.last_error));
+  assert(nodes.get('updateChannel').textContent.includes(response.image_source));
   assert.equal(timers.size, 1, 'agent reconnect continues even with overview refresh disabled');
-  response = {...response, phase:'succeeded', message:'更新成功'};
+  response = {...response, phase:'succeeded', message:'更新成功', last_error:''};
   await tick();
   assert.equal(timers.size, 0, 'finished jobs stop the polling loop');
 })().catch(e => { console.error(e); process.exitCode = 1; });
@@ -219,6 +241,12 @@ vm.runInContext(src.slice(src.indexOf('const CFG_MAP ='), src.indexOf('/* Go 时
 }
 
 func TestDockerUpdateAPI(t *testing.T) {
+	assertSource := func(s updater.Status) {
+		t.Helper()
+		if s.Deployment != "docker_agent" || s.Channel != "docker" || s.ImageSource != "ghcr.io/haohaomin/workbuddy2api-panel:latest" {
+			t.Fatalf("unexpected Docker update source: %+v", s)
+		}
+	}
 	// Short path: macOS Unix sockets have a small path limit.
 	dir, err := os.MkdirTemp("", "wb-agent-")
 	if err != nil {
@@ -261,6 +289,18 @@ func TestDockerUpdateAPI(t *testing.T) {
 				if call := <-calls; call != "POST /"+action {
 					t.Fatalf("wrong call: %s", call)
 				}
+				var payload struct {
+					updater.Status
+					Nested *updater.Status `json:"status"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+					t.Fatal(err)
+				}
+				status := payload.Status
+				if payload.Nested != nil {
+					status = *payload.Nested
+				}
+				assertSource(status)
 			}
 		}
 	}
@@ -271,14 +311,27 @@ func TestDockerUpdateAPI(t *testing.T) {
 		t.Fatalf("unconfigured key: %d", rec.Code)
 	}
 	s := p.dockerUpdateSnapshot(context.Background())
-	if s.CanInstall || s.AutoActive || s.Deployment != "docker_agent" {
+	assertSource(s)
+	if s.CanInstall || s.AutoActive {
 		t.Fatalf("bad status: %+v", s)
 	}
 	<-calls
 	p.cfg.APIKey = "test-key"
 	server.Close()
 	s = p.dockerUpdateSnapshot(context.Background())
+	assertSource(s)
 	if s.CanInstall || s.LastError == "" || s.Phase != "unavailable" {
 		t.Fatalf("offline: %+v", s)
+	}
+}
+
+func TestDockerUpdateProbeExplainsHostChannel(t *testing.T) {
+	p := New(Config{APIKey: "test-key", DockerUpdater: updater.NewDockerClient("/nonexistent/socket")})
+	req := httptest.NewRequest(http.MethodPost, "/panel/api/update/probe", nil)
+	req.Header.Set("Authorization", "Bearer test-key")
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), "宿主机") {
+		t.Fatalf("Docker probe should explain the host-managed channel: %d %s", rec.Code, rec.Body.String())
 	}
 }

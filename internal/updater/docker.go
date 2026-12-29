@@ -31,6 +31,18 @@ func NewDockerClient(socket string) *DockerClient {
 }
 
 func (c *DockerClient) Request(ctx context.Context, action string) (Status, error) {
+	s, err := c.request(ctx, action)
+	// The host agent always pulls this image. Older agents omit the channel,
+	// and the panel also needs to identify the source while the agent is offline.
+	s.Deployment = "docker_agent"
+	s.Channel = "docker"
+	s.ImageSource = "ghcr.io/" + Repository + ":latest"
+	s.InstallHint = "Docker 网页更新仅支持手动操作。检查时下载最新镜像，确认后才重建容器，启动失败会尝试回滚。如需代理，请在宿主机配置 Docker 代理。"
+	s.AutoEnabled, s.AutoActive = false, false
+	return s, err
+}
+
+func (c *DockerClient) request(ctx context.Context, action string) (Status, error) {
 	method, path := http.MethodGet, "/status"
 	switch action {
 	case "status":
@@ -58,7 +70,5 @@ func (c *DockerClient) Request(ctx context.Context, action string) (Status, erro
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return Status{}, fmt.Errorf("Docker 更新服务 (%d): %s", res.StatusCode, result.Error)
 	}
-	result.Status.Deployment = "docker_agent"
-	result.Status.AutoEnabled, result.Status.AutoActive = false, false
 	return result.Status, nil
 }

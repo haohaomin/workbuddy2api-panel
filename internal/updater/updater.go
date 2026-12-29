@@ -101,7 +101,8 @@ type Status struct {
 	Message         string `json:"message,omitempty"`
 	CurrentImage    string `json:"current_image,omitempty"`
 	LatestImage     string `json:"latest_image,omitempty"`
-	// 当前生效的下载通道（面板展示 + 排障第一眼）：direct / proxy / mirror+proxy。
+	ImageSource     string `json:"image_source,omitempty"`
+	// 当前生效的下载通道（面板展示 + 排障第一眼）：direct / proxy / mirror+proxy / docker。
 	Channel string `json:"channel"`
 	// ProxyHost 生效代理的主机:端口（不含凭据）；空 = 未用代理。
 	ProxyHost string `json:"proxy_host,omitempty"`
