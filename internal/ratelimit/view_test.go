@@ -328,3 +328,51 @@ func TestLoadPolicyBrokenFallsBackToDefault(t *testing.T) {
 		t.Error("版本过高应报错")
 	}
 }
+
+func TestFallbackTargetsKeepRealm(t *testing.T) {
+	const model = "deepseek-v4.1-flash"
+	const cn, global = "cn:" + model, "global:" + model
+	deps := testDeps(time.Now())
+	deps.Models = func(string) []string { return []string{model, "other"} }
+	deps.Rates = func(realm string) map[string]string {
+		if realm == "cn" {
+			return map[string]string{model: "0.1"}
+		}
+		return map[string]string{model: "0.4"}
+	}
+	deps.Hidden = func(realm string) map[string]bool { return map[string]bool{"other": realm == "global"} }
+	deps.Fallback = func() map[string]string { return map[string]string{global: cn} }
+	p := Policy{Overrides: []ModelLimit{
+		{Realm: "cn", Model: model, Chain: []string{model, cn, global, "global:other"}},
+		{Realm: "cn", Model: "other", Chain: []string{model, cn, global}},
+	}}
+	tr := NewTracker(TrackerConfig{Path: filepath.Join(t.TempDir(), "limits.json"), Deps: deps})
+	if _, err := tr.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	// 当前区域自指和目标区域隐藏的模型都必须剔除。
+	pre := tr.Preview("cn", model)
+	if len(pre.Chain) != 1 || pre.Chain[0].Model != global || pre.Chain[0].Realm != "global" || pre.Chain[0].Rate != "0.4" {
+		t.Fatalf("manual preview: %+v", pre.Chain)
+	}
+	if got := tr.NextChainTarget("cn", model, map[string]bool{cn: true}); got != global {
+		t.Fatalf("other realm treated as self: %q", got)
+	}
+	if got := tr.NextChainTarget("cn", model, map[string]bool{global: true}); got != "" {
+		t.Fatalf("retried same region: %q", got)
+	}
+	steps, source := tr.ChainOf("global", model)
+	if len(steps) != 1 || steps[0].Model != cn || steps[0].Rate != "0.1" || source != ChainSourceFallback {
+		t.Fatalf("fallback table: %+v / %s", steps, source)
+	}
+	steps, _ = tr.ChainOf("cn", "other")
+	if len(steps) != 2 || steps[0].Realm != "cn" || steps[1].Realm != "global" {
+		t.Fatalf("domain dedup: %+v", steps)
+	}
+	if fb := tr.Export().FallbackSuggestion; fb[cn] != global || fb[global] != cn || fb[model] != "" {
+		t.Fatalf("export merged independent routes: %+v", fb)
+	}
+	if auto, _ := Chain(ModelLimit{ChainMode: ChainAuto}, "cn", "other", map[string]string{global: "0"}, []string{global}, nil); len(auto) != 0 {
+		t.Fatalf("auto must stay local: %+v", auto)
+	}
+}

@@ -297,6 +297,15 @@ func Build(p Policy, d Deps) View {
 	}
 
 	realms := collectRealms(d, accounts)
+	// 跨区备用模型的倍率和可见性都由目标区域决定。每个区域只读一次快照。
+	drops := map[string]dropRule{}
+	tables := map[string]map[string]string{}
+	loadCatalog := func(realm string) {
+		if drops[realm] == nil {
+			drops[realm] = dropFor(hiddenFor(realm))
+			tables[realm] = filterRates(ratesFor(realm), realm, drops[realm])
+		}
+	}
 	view := View{Generated: now, Policy: p, Presets: Presets(), Realms: realms, Summary: map[string]RealmSummary{}}
 	if len(fallback) > 0 {
 		view.Notes = append(view.Notes, "已接入池的 model_fallback 表：没有人工链的模型会按该表降级。")
@@ -319,13 +328,10 @@ func Build(p Policy, d Deps) View {
 		}
 		sort.SliceStable(realmAccounts, func(i, j int) bool { return realmAccounts[i].UID < realmAccounts[j].UID })
 
-		rateTable := ratesFor(realm)
-		// drop 一次算好两类「不该出现在页面上」的模型：运营拉黑的黑名单，加上客户端
-		// 折叠出来的分类汇总别名（deep-model / balanced-model 之类，见 aliases.go）。
-		// 倍率表也要过一遍 —— 它同时是自动降级链的候选池。
-		drop := dropFor(hiddenFor(realm))
-		rateTable = filterRates(rateTable, realm, drop)
-		models := collectModels(realm, modelsFor(realm), p, usageFor(DefaultWindowSec))
+		loadCatalog(realm)
+		drop, rateTable := drops[realm], tables[realm]
+		candidates := filterModels(modelsFor(realm), realm, drop)
+		models := collectModels(realm, candidates, p, usageFor(DefaultWindowSec))
 		models = filterModels(models, realm, drop)
 
 		rows := make([]Row, 0, len(models))
@@ -498,9 +504,20 @@ func Build(p Policy, d Deps) View {
 					}
 				}
 			}
-			candidates := filterModels(modelsFor(realm), realm, drop)
 			row.Chain, row.ChainSource = Chain(limit, realm, model, rateTable, candidates, fallback)
-			row.Chain = filterSteps(row.Chain, realm, drop)
+			kept := row.Chain[:0]
+			for _, step := range row.Chain {
+				target := ResolveTarget(realm, step.Model)
+				loadCatalog(target.Realm)
+				if drops[target.Realm](target.Model) {
+					continue
+				}
+				if target.Realm != realm {
+					step = makeStep(step.Model, target.Realm, tables[target.Realm], step.Reason)
+				}
+				kept = append(kept, step)
+			}
+			row.Chain = kept
 			if len(row.Chain) == 0 {
 				row.ChainSource = ChainSourceNone
 			}
@@ -792,21 +809,6 @@ func filterRates(rates map[string]string, realm string, drop dropRule) map[strin
 			continue
 		}
 		out[name] = rate
-	}
-	return out
-}
-
-// filterSteps 剔除降级链里被 drop 命中的步骤（人工链可能写死了一个已拉黑/汇总的 id）。
-func filterSteps(steps []Step, realm string, drop dropRule) []Step {
-	if len(steps) == 0 {
-		return steps
-	}
-	out := make([]Step, 0, len(steps))
-	for _, s := range steps {
-		if drop(bareFor(s.Model, realm)) {
-			continue
-		}
-		out = append(out, s)
 	}
 	return out
 }

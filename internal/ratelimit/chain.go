@@ -5,8 +5,26 @@ import (
 	"strings"
 )
 
+// Target 是备用模型的实际路由。裸名继承策略所属区域，只有显式前缀才能跨区。
+type Target struct {
+	Realm string
+	Model string
+}
+
+func ResolveTarget(realm, name string) Target {
+	name = strings.TrimSpace(name)
+	if r, bare, ok := splitModel(name); ok {
+		return Target{Realm: r, Model: strings.TrimSpace(bare)}
+	}
+	return Target{Realm: normalizeRealm(realm), Model: name}
+}
+
+// Key 用于去重，保留 Model 原始大小写供实际调用。
+func (t Target) Key() string { return t.Realm + ":" + strings.ToLower(t.Model) }
+
 // Step 是降级链上的一步：按数组顺序逐级尝试——前一个也限流了才试下一个。
 type Step struct {
+	Realm     string  `json:"realm"`
 	Model     string  `json:"model"`
 	Rate      string  `json:"rate,omitempty"`
 	RateValue float64 `json:"rate_value"`
@@ -68,10 +86,13 @@ func manualChain(l ModelLimit, realm, model string, rates map[string]string) []S
 		return nil
 	}
 	out := make([]Step, 0, len(l.Chain))
+	seen := map[string]bool{ResolveTarget(realm, model).Key(): true}
 	for _, name := range l.Chain {
-		if sameModel(name, model) {
-			continue // 自己不能当自己的降级目标，否则 6004 会原地打转
+		target := ResolveTarget(realm, name)
+		if target.Model == "" || seen[target.Key()] {
+			continue
 		}
+		seen[target.Key()] = true
 		out = append(out, makeStep(name, realm, rates, "手动指定"))
 		if len(out) >= maxChainSteps {
 			break
@@ -94,7 +115,7 @@ func fallbackChain(l ModelLimit, realm, model string, rates map[string]string, f
 		target = v
 	}
 	target = strings.TrimSpace(target)
-	if target == "" || sameModel(target, model) {
+	if target == "" || ResolveTarget(realm, target).Key() == ResolveTarget(realm, model).Key() {
 		return nil
 	}
 	return []Step{makeStep(target, realm, rates, "pool.model_fallback 表")}
@@ -115,8 +136,10 @@ func autoChain(realm, model string, rates map[string]string, candidates []string
 		rate float64
 	}
 	var zeros, others []cand
+	self := ResolveTarget(realm, model)
 	for name := range pool {
-		if name == "" || sameModel(name, model) {
+		target := ResolveTarget(realm, name)
+		if name == "" || target.Realm != self.Realm || target.Key() == self.Key() {
 			continue
 		}
 		v := ParseRate(rates[bareFor(name, realm)])
@@ -165,26 +188,13 @@ func makeStep(name, realm string, rates map[string]string, reason string) Step {
 	bare := bareFor(name, realm)
 	rate := rates[bare]
 	v := ParseRate(rate)
-	return Step{Model: name, Rate: rate, RateValue: v, HasRate: v >= 0, ZeroRate: v == 0, Reason: reason}
+	return Step{Realm: ResolveTarget(realm, name).Realm, Model: name, Rate: rate, RateValue: v, HasRate: v >= 0, ZeroRate: v == 0, Reason: reason}
 }
 
 // bareFor 剥掉与目标域一致的域前缀；跨域目标保留全名（页面据此提示跨域降级）。
 func bareFor(name, realm string) string {
 	if r, bare, ok := splitModel(name); ok && (realm == "" || strings.EqualFold(r, realm)) {
 		return bare
-	}
-	return name
-}
-
-// sameModel 判断两个模型名是否指向同一个模型（忽略域前缀与大小写）。
-func sameModel(a, b string) bool {
-	return strings.EqualFold(bareName(a), bareName(b))
-}
-
-func bareName(name string) string {
-	name = strings.TrimSpace(name)
-	if _, bare, ok := splitModel(name); ok {
-		name = bare
 	}
 	return name
 }

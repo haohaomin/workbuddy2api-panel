@@ -14,11 +14,13 @@ import (
 	"github.com/misakano7545/workbuddy2api-panel/internal/pool"
 	"github.com/misakano7545/workbuddy2api-panel/internal/ratelimit"
 	"github.com/misakano7545/workbuddy2api-panel/internal/upstream"
+	"github.com/misakano7545/workbuddy2api-panel/internal/usage"
 )
 
 type switchCall struct {
 	model string
 	auth  string
+	host  string
 }
 
 type switchUpstream struct {
@@ -39,7 +41,7 @@ func (s *switchUpstream) client() *upstream.Client {
 			model, _ = obj["model"].(string)
 		}
 		s.mu.Lock()
-		s.calls = append(s.calls, switchCall{model: model, auth: r.Header.Get("Authorization")})
+		s.calls = append(s.calls, switchCall{model: model, auth: r.Header.Get("Authorization"), host: r.URL.Host})
 		idx := len(s.calls) - 1
 		if idx >= len(s.replies) {
 			idx = len(s.replies) - 1
@@ -355,5 +357,111 @@ func TestHoldLocalQuotaWithChainReturns429(t *testing.T) {
 	}
 	if len(up.seenModels()) != 0 {
 		t.Fatalf("on_hit=hold + 本地全满不应打上游或备用模型，实际 %v", up.seenModels())
+	}
+}
+
+func TestModelLimitFallbackRealm(t *testing.T) {
+	const flash = "deepseek-v4.1-flash"
+	for _, tc := range []struct {
+		name, from, order, block string
+		local, table             bool
+	}{
+		{name: "account first", from: "cn", order: ratelimit.OrderAccountFirst},
+		{name: "model first", from: "cn", order: ratelimit.OrderModelFirst},
+		{name: "reverse", from: "global", order: ratelimit.OrderModelFirst},
+		{name: "local limit", from: "cn", local: true},
+		{name: "routing table", from: "global", table: true},
+		{name: "disabled region", from: "cn", local: true, block: "region"},
+		{name: "hidden destination", from: "cn", block: "hidden"},
+		{name: "allowlist", from: "global", block: "allowlist"},
+		{name: "destination at quota", from: "cn", local: true, block: "quota"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			to := "global"
+			if tc.from == "global" {
+				to = "cn"
+			}
+			target := to + ":" + flash
+			p := testPoolWith(
+				&auth.Auth{UID: "cn", AccessToken: "at-cn", ExpiresAt: 9999999999},
+				&auth.Auth{UID: "global", Domain: "www.workbuddy.ai", AccessToken: "at-global", ExpiresAt: 9999999999},
+			)
+			up := &switchUpstream{}
+			if !tc.local {
+				up.replies = append(up.replies, struct {
+					status int
+					body   string
+				}{429, rateLimit6004Body})
+			}
+			up.replies = append(up.replies, struct {
+				status int
+				body   string
+			}{200, strings.Replace(okChatSSE, `"total_tokens":2`, `"total_tokens":2,"credit":1`, 1)})
+			client := up.client()
+			client.GlobalEnabled = true
+			client.ChatBaseCN, client.ChatBaseGlobal = "https://cn.test", "https://global.test"
+			rates := map[string]string{"cn": "0.1", "global": "0.4"}
+			for r, v := range rates {
+				client.StoreModelRatesForTest(r, map[string]string{flash: v})
+			}
+			cfg := Config{Pool: p, Upstream: client, Usage: usage.New(""), GlobalEnabled: tc.block != "region", MaxRotate: 1}
+			if tc.block == "hidden" {
+				cfg.ModelsHidden = []string{target}
+			}
+			if tc.block == "allowlist" {
+				cfg.ModelsAllowed = []string{tc.from + ":" + flash}
+			}
+			if tc.table {
+				cfg.ModelFallback = func() map[string]string { return map[string]string{tc.from + ":" + flash: target} }
+			} else {
+				cfg.ModelLimits = ratelimit.NewTracker(ratelimit.TrackerConfig{
+					Path: filepath.Join(t.TempDir(), "limits.json"),
+					Deps: ratelimit.Deps{
+						Models: func(string) []string { return []string{flash} },
+						Accounts: func() []ratelimit.Account {
+							return []ratelimit.Account{{Realm: "cn", UID: "cn"}, {Realm: "global", UID: "global"}}
+						},
+						Usage: func(time.Duration) []ratelimit.UsageRow {
+							if !tc.local {
+								return nil
+							}
+							rows := []ratelimit.UsageRow{{Realm: tc.from, UID: tc.from, Model: flash, Tokens: 3}}
+							if tc.block == "quota" {
+								rows = append(rows, ratelimit.UsageRow{Realm: to, UID: to, Model: flash, Tokens: 3})
+							}
+							return rows
+						},
+					},
+				})
+				src := manLimit(tc.from, flash, 2, ratelimit.OnHitDegrade, target)
+				src.LimitOrder = tc.order
+				if _, err := cfg.ModelLimits.Save(ratelimit.Policy{Overrides: []ratelimit.ModelLimit{src, manLimit(to, flash, 2, ratelimit.OnHitHold)}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := doFallbackChat(NewHandler(cfg), tc.from+":"+flash)
+			up.mu.Lock()
+			defer up.mu.Unlock()
+			n := 0
+			if !tc.local {
+				n++
+				if len(up.calls) == 0 || up.calls[0].host != tc.from+".test" {
+					t.Fatalf("wrong initial request: %+v", up.calls)
+				}
+			}
+			if tc.block != "" {
+				if rec.Code == 200 || len(up.calls) != n {
+					t.Fatalf("blocked target dispatched: status=%d calls=%+v", rec.Code, up.calls)
+				}
+				return
+			}
+			if rec.Code != 200 || len(up.calls) != n+1 || up.calls[n] != (switchCall{model: flash, auth: "Bearer at-" + to, host: to + ".test"}) {
+				t.Fatalf("wrong route: status=%d calls=%+v body=%s", rec.Code, up.calls, rec.Body)
+			}
+			byModel := cfg.Usage.Snapshot(24, nil).CreditByModel
+			if len(byModel) != 1 || byModel[0].Key != target || byModel[0].Rate != rates[to] {
+				t.Fatalf("wrong realm or rate: %+v", byModel)
+			}
+		})
 	}
 }

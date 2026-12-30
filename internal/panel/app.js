@@ -8812,22 +8812,61 @@ function mrlChainModeLabel(mode) {
   return '不使用备用模型';
 }
 
-function mrlChainStepHtml(step) {
+// 与 ratelimit.ResolveTarget 一致：无前缀沿用这条策略的区域。
+function mrlTarget(realm, name) {
+  const raw = String(name || '').trim();
+  const match = /^(cn|global)\s*:(.+)$/i.exec(raw);
+  const region = match ? match[1].toLowerCase() : realm;
+  const model = match ? match[2].trim() : raw;
+  const id = region ? region + ':' + model : model;
+  return { realm: region, model, id, key: id.toLowerCase() };
+}
+
+function mrlChainNames(value) {
+  return String(value || '').split(/[\n,，]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function mrlChainTargets(realm, model, value) {
+  const seen = new Set([mrlTarget(realm, model).key]);
+  return mrlChainNames(value).map(name => mrlTarget(realm, name)).filter(t => {
+    if (!t.model || seen.has(t.key)) return false;
+    seen.add(t.key);
+    return true;
+  });
+}
+
+function mrlChainOptions(rows, realm, model, targets, prompt = '选择备用模型并添加到末尾…') {
+  const self = mrlTarget(realm, model).key;
+  const selected = new Set(targets.map(t => t.key));
+  const choices = (rows || []).filter(r => r.model && (r.realm === 'cn' || r.realm === 'global'))
+    .sort((a, b) => a.model.localeCompare(b.model) || a.realm.localeCompare(b.realm));
+  return '<option value="">' + esc(prompt) + '</option>' + choices.map(r => {
+    const t = mrlTarget(r.realm, r.model);
+    const reason = t.key === self ? '当前模型' : selected.has(t.key) ? '已添加' : '';
+    const rate = r.zero_rate ? ' · 免费' : r.has_rate ? ' · ×' + r.rate : '';
+    const label = mrlRealmLabel(t.realm) + ' · ' + t.model + rate + (reason ? '（' + reason + '）' : '');
+    return '<option value="' + esc(t.id) + '"' + (reason ? ' disabled' : '') + '>' + esc(label) + '</option>';
+  }).join('');
+}
+
+function mrlChainStepHtml(step, realm) {
   const st = step || {};
+  const t = mrlTarget(st.realm || realm, st.model);
   const free = !!st.zero_rate;
   const rate = free ? '免费' : (st.has_rate && st.rate !== '' && st.rate != null ? '×' + String(st.rate) : '');
-  const tip = st.reason ? ' title="' + esc(String(st.reason)) + '"' : '';
-  return '<span class="st' + (free ? ' free' : '') + '"' + tip + '>' + esc(String(st.model || '?')) +
+  const tip = ' title="' + esc([t.id, st.reason].filter(Boolean).join(' · ')) + '"';
+  const label = (t.realm ? mrlRealmLabel(t.realm) + ' · ' : '') + (t.model || '?');
+  return '<span class="st' + (free ? ' free' : '') + '"' + tip + '>' + esc(label) +
     (rate ? '<b>' + esc(rate) + '</b>' : '') + '</span>';
 }
 
 /* 全满后兜底：直接 429，或一条带箭头的备用模型链；末尾标来源。 */
-function chainHtml(chain, source) {
+function chainHtml(chain, source, realm) {
   const list = Array.isArray(chain) ? chain.filter(Boolean) : [];
   const tag = source && source !== 'none' ? '<span class="src">' + esc(mrlChainSourceLabel(source)) + '</span>' : '';
   if (!list.length) return '<span class="ml-chain"><span class="tag mute">直接返回 429</span>' + tag + '</span>';
   return '<span class="ml-chain"><span class="ar">→</span>' +
-    list.map(mrlChainStepHtml).join('<span class="ar">→</span>') + tag + '</span>';
+    list.map(s => mrlChainStepHtml(s, realm)).join('<span class="ar">→</span>') + tag + '</span>';
 }
 
 /* 冷却时间按本机时区显示（后端给的是 RFC3339）。 */
@@ -8919,8 +8958,10 @@ function limitRowHtml(row) {
     '<td class="num">' + quotaCell + '</td>' +
     '<td>' + poolCell + '</td>' +
     '<td>' + accCell + '</td>' +
-    '<td>' + chainHtml(r.chain, r.chain_source) +
-      (r.degrading ? ' <span class="tag mute">降级中</span>' : '') + '</td>' +
+    '<td>' + (r.on_hit === 'hold' ? chainHtml([]) : chainHtml(r.chain, r.chain_source, r.realm)) +
+      (r.degrading ? ' <span class="tag mute">降级中</span>' : '') +
+      '<select class="ml-quick-pick" aria-label="' + esc(mrlRealmLabel(r.realm) + ' ' + r.model + ' 添加备用模型') +
+      '"><option value="">添加备用模型…</option></select></td>' +
     '<td class="c-acts"><button class="xs" data-act="edit">设限</button></td>' +
   '</tr>';
 }
@@ -9012,7 +9053,7 @@ function mrlExplicitOrder(row) {
 /* 表单 → policy upsert 的 limit 体（预览与保存共用同一份口径）。 */
 function policyPayload(f) {
   const src = f || {};
-  const chain = String(src.chain || '').split(/[\n,，]+/).map(s => s.trim()).filter(Boolean);
+  const chain = mrlChainNames(src.chain);
   const num = (v, min) => {
     const n = Number(v || 0);
     if (!Number.isFinite(n)) return min;
@@ -9328,6 +9369,8 @@ async function loadModelLimits(quiet) {
     if (!quiet && tb) tb.innerHTML = '<tr><td colspan="10"><div class="empty"><div class="big">读取失败</div>' + esc(e.message) + '</div></td></tr>';
     return;
   }
+  // 轮询替换表格会关闭正在操作的原生下拉菜单。
+  if (quiet && tb?.querySelector('.ml-quick-pick:focus')) return;
   mrlFallback = d.fallback || {};
   mrlEvents = Array.isArray(d.events) ? d.events : [];
   applyMrlView(d.view || null);
@@ -9347,7 +9390,7 @@ function mrlLimitOf(realm, model) {
   return { limit: pol.default || null, scope: '全局默认' };
 }
 
-function openMrlDlg(row) {
+function openMrlDlg(row, addTarget = '') {
   mrlEditing = row || null;
   syncMrlDlgRealms();
   const realm = row ? String(row.realm || '') : (mrlRealm !== 'all' ? mrlRealm : 'cn');
@@ -9360,7 +9403,7 @@ function openMrlDlg(row) {
   $('mrlDlgRealm').value = realm;
   $('mrlDlgModel').value = model;
   $('mrlDlgSource').value = lim.source === 'manual' ? 'manual' : 'follow';
-  $('mrlDlgOnHit').value = lim.on_hit || 'degrade';
+  $('mrlDlgOnHit').value = addTarget ? 'degrade' : lim.on_hit || 'degrade';
   $('mrlDlgChainMode').value = lim.chain_mode || 'fallback';
   $('mrlDlgOrder').value = mrlExplicitOrder(row);
   $('mrlDlgWindow').value = lim.window_sec ? String(lim.window_sec) : '86400';
@@ -9369,11 +9412,16 @@ function openMrlDlg(row) {
   $('mrlDlgCreditAcc').value = lim.credit_quota_per_account ? String(lim.credit_quota_per_account) : '0';
   $('mrlDlgCreditPool').value = lim.credit_quota_per_pool ? String(lim.credit_quota_per_pool) : '0';
   $('mrlDlgNote').value = lim.note || '';
-  $('mrlDlgChain').value = (lim.chain || []).join('\n');
+  // 切换编辑行时不继承上一行临时保留的链和切换顺序。
+  delete $('mrlDlgChain').dataset.holdValue;
+  delete $('mrlDlgOrder').dataset.holdValue;
+  $('mrlDlgChain').disabled = false;
+  $('mrlDlgChain').value = [...(lim.chain || []), addTarget].filter(Boolean).join('\n');
   $('mrlDlgAccOverrides').value = (lim.account_overrides || []).map(o => String(o.uid || '') + '=' + String(o.token_quota || 0)).join('\n');
   syncMrlDlgLinked();
   renderMrlDraftPreview();
   $('mrlVeil').classList.add('on');
+  if (addTarget) $('mrlDlgChain').focus();
 }
 
 /* 全满选 429 = 不用备用模型：备用来源和手动链一起置灰，和后端 hold 语义一致。
@@ -9384,6 +9432,7 @@ function syncMrlDlgLinked() {
   const hold = $('mrlDlgOnHit').value === 'hold';
   const modeField = $('mrlDlgChainModeField');
   const chainField = $('mrlDlgChainField');
+  $('mrlDlgChainPick').hidden = hold;
   if (hold) {
     if (!chain.disabled) {
       chain.dataset.holdValue = chain.value;
@@ -9413,7 +9462,7 @@ function syncMrlDlgLinked() {
     delete chain.dataset.holdValue;
   }
   chain.disabled = false;
-  chain.placeholder = '例如：deepseek-v4-flash, hy4flash-free';
+  chain.placeholder = '例如 cn:deepseek-v4.1-flash, global:deepseek-v4.1-flash';
   chainMode.disabled = false;
   const mf = $('mrlDlgOrderModelFirst');
   if (mf) {
@@ -9425,7 +9474,7 @@ function syncMrlDlgLinked() {
   }
   if (modeField) modeField.classList.remove('is-disabled');
   if (chainField) chainField.classList.remove('is-disabled');
-  $('mrlDlgOrderHint').textContent = '仅上游 6004 生效；本地配额到顶直接跳过该号。';
+  $('mrlDlgOrderHint').textContent = '仅上游 6004 生效。跨区时会改用目标区域的账号。';
   if (!chainMode.value || chainMode.value === 'off') chainMode.value = 'fallback';
   syncMrlSourceHint();
   syncMrlChainModeHint();
@@ -9463,13 +9512,18 @@ function syncMrlChainModeHint() {
 
 function syncMrlChainHint() {
   const hint = $('mrlDlgChainHint');
-  if (!hint) return;
   const chainEl = $('mrlDlgChain');
-  if (chainEl.value.trim()) {
-    hint.textContent = '当前生效：自定义顺序；上面的「备用模型来源」不生效。';
-  } else {
-    hint.textContent = '逗号或换行分隔；留空就按上面的「备用模型来源」自动匹配。';
-  }
+  if (!hint || chainEl.disabled) return;
+  const realm = $('mrlDlgRealm').value;
+  const model = $('mrlDlgModel').value;
+  const targets = mrlChainTargets(realm, model, chainEl.value);
+  const pick = $('mrlDlgChainPick');
+  pick.innerHTML = mrlChainOptions(mrlView?.rows, realm, model, targets);
+  pick.disabled = targets.length >= 4;
+  const notes = ['按顺序尝试前 4 个备用模型，用逗号或换行分隔。裸名沿用' + mrlRealmLabel(realm) + '，留空按备用模型来源匹配。'];
+  if (targets.length !== mrlChainNames(chainEl.value).length) notes.push('会跳过当前模型和重复项。');
+  if (targets.slice(0, 4).some(t => t.realm !== realm)) notes.push('跨区时，请求内容将发送至另一区域，按该区域计费。');
+  hint.textContent = notes.join(' ');
 }
 
 /* 本地草稿预览：不调后端，字段一改就更新；点「预览」时再用后端结果覆盖，
@@ -9512,14 +9566,20 @@ function mrlDraftPreview() {
   const used = Number((row && row.pool && row.pool.used_tokens) || 0);
   const pct = poolQuota > 0 ? used / poolQuota * 100 : 0;
   const noFallback = f.on_hit === 'hold' || f.chain_mode === 'off';
-  const chain = noFallback ? [] : String(f.chain || '').split(/[\n,，]+/).map(s => s.trim()).filter(Boolean);
+  const chain = noFallback ? [] : mrlChainTargets(f.realm, f.model, f.chain).slice(0, 4);
   let chainSource = chain.length ? 'manual' : 'none';
-  let steps = chain.map(m => ({ model: m }));
-  if (!noFallback && !chain.length && f.chain_mode === 'fallback') {
+  if (!noFallback && !chain.length) {
     const key = f.realm + ':' + f.model;
     const target = (mrlFallback || {})[key] || (mrlFallback || {})[f.model];
-    if (target) { steps = [{ model: target }]; chainSource = 'fallback'; }
+    if (target) {
+      chain.push(...mrlChainTargets(f.realm, f.model, target));
+      if (chain.length) chainSource = 'fallback';
+    }
   }
+  let steps = chain.map(t => {
+    const row = mrlRowOf(t.realm, t.model);
+    return { realm: t.realm, model: t.model, rate: row?.rate, has_rate: row?.has_rate, zero_rate: row?.zero_rate };
+  });
   if (!noFallback && !chain.length && (f.chain_mode === 'auto' || f.chain_mode === 'zero') && row &&
       Array.isArray(row.chain) && String(row.chain_source || '').startsWith('auto')) {
     steps = row.chain;
@@ -9655,7 +9715,7 @@ function renderMrlPreview(p) {
   const chainLine = held
     ? '<span class="tag mute">不使用（429 不使用备用模型）</span>'
     : chainSteps.length
-      ? chainHtml(chainSteps, pv.chain_source)
+      ? chainHtml(chainSteps, pv.chain_source, pv.realm)
       : '<span class="tag mute">无（直接 429）</span>';
   const chainModeLabel = held ? '不使用（429）' : mrlChainModeLabel(lim.chain_mode || 'fallback');
   const sixLine = esc(orderText) + '；备用来源：' + esc(chainModeLabel) + '；备用链：' + chainLine +
@@ -9730,6 +9790,13 @@ async function mrlExport(format) {
 }
 
 /* ── 事件绑定 ─────────────────────────────────────────────────────── */
+$('mrlDlgChainPick').addEventListener('change', e => {
+  const chain = $('mrlDlgChain');
+  if (!e.target.value || chain.disabled || e.target.disabled) return;
+  chain.value = [chain.value.trim(), e.target.value].filter(Boolean).join('\n');
+  syncMrlChainHint();
+  renderMrlDraftPreview();
+});
 $('btnMrlRefresh').addEventListener('click', () => loadModelLimits(false));
 $('btnMrlNew').addEventListener('click', () => openMrlDlg(null));
 $('btnMrlExportJson').addEventListener('click', () => mrlExport('bundle'));
@@ -9795,7 +9862,7 @@ $('mrlDlgTok90').addEventListener('click', () => {
   const el = $(id);
   if (el) {
     el.addEventListener('input', () => {
-      if (id === 'mrlDlgChain') syncMrlChainHint();
+      if (id === 'mrlDlgChain' || id === 'mrlDlgRealm' || id === 'mrlDlgModel') syncMrlChainHint();
       renderMrlDraftPreview();
     });
     el.addEventListener('change', renderMrlDraftPreview);
@@ -9858,8 +9925,31 @@ $('mrlManual').addEventListener('change', e => {
   renderMrlRows();
 });
 
+// 仅为正在使用的行生成选项，避免每轮刷新都生成整份目录的平方个节点。
+function prepareMrlQuickPick(e) {
+  const pick = e.target.closest('.ml-quick-pick');
+  if (!pick || pick.options.length > 1) return;
+  const row = mrlRows.find(r => mrlKey(r) === pick.closest('tr[data-key]').dataset.key);
+  if (!row) return;
+  const limit = mrlLimitOf(row.realm, row.model).limit;
+  const targets = mrlChainTargets(row.realm, row.model, limit?.chain);
+  pick.innerHTML = targets.length >= 4 ? '<option value="">已满 4 项，请点设限编辑</option>' :
+    mrlChainOptions(mrlView.rows, row.realm, row.model, targets, '添加备用模型…');
+}
+$('mrlBody').addEventListener('pointerdown', prepareMrlQuickPick);
+$('mrlBody').addEventListener('focusin', prepareMrlQuickPick);
+$('mrlBody').addEventListener('change', e => {
+  const pick = e.target.closest('.ml-quick-pick');
+  if (!pick?.value) return;
+  const row = mrlRows.find(r => mrlKey(r) === pick.closest('tr[data-key]').dataset.key);
+  const target = pick.value;
+  pick.value = '';
+  if (row) openMrlDlg(row, target);
+});
+
 /* 表格里的点击：先认按钮（设限 / 展开全部），再认整行（展开明细）。 */
 $('mrlBody').addEventListener('click', e => {
+  if (e.target.closest('.ml-quick-pick')) return;
   const act = e.target.closest('button[data-act]');
   if (act) {
     const tr = act.closest('tr[data-key]');

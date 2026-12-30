@@ -41,6 +41,7 @@ func TestModelLimitsFrontendMarkup(t *testing.T) {
 		`id="mrlDlgSource"`,
 		`id="mrlDlgOnHit"`,
 		`id="mrlDlgChainMode"`,
+		`<select id="mrlDlgChainPick"`,
 		`id="mrlDlgChain"`,
 		`id="mrlPreview"`,
 		`id="btnMrlPreview"`,
@@ -184,6 +185,24 @@ const base = {
 };
 const cp = o => Object.assign({}, base, o);
 const html = ctx.limitRowHtml(base);
+const assert = require('node:assert/strict');
+const flash = base.model;
+const globalFlash = 'global:' + flash;
+const cnFlash = 'cn:' + flash;
+const choices = [base, cp({realm:'global', full_name:globalFlash, rate:'0.4'})];
+const options = ctx.mrlChainOptions(choices, 'cn', flash, []);
+assert(html.includes('class="ml-quick-pick"'));
+assert(options.includes('value="' + cnFlash + '" disabled>国内版'));
+assert(options.includes('value="' + globalFlash + '">国际版 · ' + flash + ' · ×0.4'));
+const targets = ctx.mrlChainTargets('cn', flash, [flash, cnFlash, globalFlash, 'GLOBAL:' + flash]);
+assert.equal(targets.length, 1);
+assert.equal(targets[0].id, globalFlash);
+assert(ctx.mrlChainOptions(choices,'cn',flash,targets).includes('value="' + globalFlash + '" disabled>'));
+assert.equal(ctx.mrlChainTargets('global', 'other', flash)[0].id, globalFlash);
+const selected = ctx.policyPayload({realm:'cn',model:'other',chain:cnFlash+NL+globalFlash});
+assert.equal(selected.chain.join(','), cnFlash+','+globalFlash);
+const chain = ctx.chainHtml(selected.chain.map(model => ({model})), 'manual', 'cn');
+assert(chain.includes('国内版 · ' + flash) && chain.includes('国际版 · ' + flash));
 const freeRow = ctx.limitRowHtml(cp({ zero_rate: true, rate: '0', source: 'follow',
   pool: { quota_tokens: 400000000, used_tokens: 388000000, remaining_tokens: 12000000, pct: 0.97 } }));
 const noChain = ctx.limitRowHtml(cp({ chain: [], chain_source: 'none' }));

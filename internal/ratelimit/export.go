@@ -79,6 +79,16 @@ func BuildBundle(p Policy, v View) Bundle {
 		},
 		FallbackSuggestion: map[string]string{},
 	}
+	// 两个区域各自配置了同名模型，或者目标显式指定了区域时，不能导出成两域共用的裸名键。
+	qualified := map[string]bool{}
+	seen := map[string]bool{}
+	for _, row := range v.Rows {
+		if len(row.Chain) == 1 {
+			_, _, explicit := splitModel(row.Chain[0].Model)
+			qualified[row.Model] = seen[row.Model] || explicit
+			seen[row.Model] = true
+		}
+	}
 	for _, row := range v.Rows {
 		b.Limits = append(b.Limits, LimitEntry{
 			Realm: row.Realm, Model: row.Model, Rate: row.Rate,
@@ -95,9 +105,11 @@ func BuildBundle(p Policy, v View) Bundle {
 		// 只给「单级链」写建议：多级链老机制表达不了，硬塞进 model_fallback
 		// 会得到一个「看起来等价、实际只降一级」的假配置。
 		if len(row.Chain) == 1 && len(b.FallbackSuggestion) < 64 {
-			if _, exists := b.FallbackSuggestion[row.Model]; !exists {
-				b.FallbackSuggestion[row.Model] = row.Chain[0].Model
+			key := row.Model
+			if qualified[key] {
+				key = row.Realm + ":" + row.Model
 			}
+			b.FallbackSuggestion[key] = row.Chain[0].Model
 		}
 	}
 	if len(b.FallbackSuggestion) > 0 {

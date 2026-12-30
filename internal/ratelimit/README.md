@@ -66,7 +66,9 @@ go tr.Start(ctx)                 // 后台重算；ctx 结束即退出
 if d := tr.Decide(realm, model); d.Action == ratelimit.ActionHold {
 	return errTooManyRequests        // 本地预算/账号额度已尽
 } else if d.Action == ratelimit.ActionDegrade {
-	model = d.Target                 // 改道到链首
+	target := ratelimit.ResolveTarget(realm, d.Target)
+	// 先检查目标区域的可见性、开关和配额，再切换区域和裸模型名。
+	realm, model = target.Realm, target.Model
 }
 
 // 2) 上游 6004 时（多级链）

@@ -545,8 +545,10 @@ func (t *Tracker) RowOf(realm, model string) (Row, bool) {
 // tried 由调用方维护，避免多级降级在同一轮里原地打转。
 func (t *Tracker) NextChainTarget(realm, model string, tried map[string]bool) string {
 	steps, _ := t.ChainOf(realm, model)
+	self := ResolveTarget(realm, model)
 	for _, s := range steps {
-		if tried[s.Model] || sameModel(s.Model, model) {
+		target := ResolveTarget(realm, s.Model)
+		if tried[s.Model] || tried[target.Key()] || (target.Realm == self.Realm && tried[target.Model]) || target.Key() == self.Key() {
 			continue
 		}
 		return s.Model

@@ -1169,6 +1169,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 #view-modellimits table.acc { min-width: 960px; }
 #view-modellimits table.acc tbody tr[data-key] { cursor: pointer; }
 #view-modellimits table.acc td .ml-nm { font: 12.5px var(--mono); }
+.ml-quick-pick { margin-top: 6px; width: 138px; font-size: 12px; cursor: pointer; }
 .ml-dim { color: var(--ink-3); }
 /* 池级配额进度条：比账号表的 .bar 粗一档，80%/95% 两档颜色才看得出来。 */
 .ml-bar { height: 5px; max-width: 124px; background: var(--line); border-radius: 3px; margin-top: 5px; overflow: hidden; }
@@ -1197,13 +1198,13 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 /* 限流弹窗：两列字段，宽字段（手动链、备注）跨列。 */
 .ml-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
 .ml-f { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ml-f > span { font-size: 11.5px; color: var(--ink-3); }
+.ml-f > span, .ml-f > label { font-size: 11.5px; color: var(--ink-3); }
 .ml-f input, .ml-f select { width: 100%; }
 .ml-f.wide { grid-column: 1 / -1; }
 .ml-f textarea { width: 100%; min-height: 62px; resize: vertical; padding: 7px 9px; border-radius: 6px;
   border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font: 12px var(--mono); }
 .ml-f .hint { font-size: 10.5px; line-height: 1.45; color: var(--ink-3); }
-.ml-f.is-disabled > span:first-child, .ml-f.is-disabled .hint { opacity: .55; }
+.ml-f.is-disabled > span:first-child, .ml-f.is-disabled > label, .ml-f.is-disabled .hint { opacity: .55; }
 .ml-inline { display: flex; align-items: center; gap: 6px; }
 .ml-inline input { flex: 1 1 auto; min-width: 0; }
 .ml-inline .ml-pct-x { flex: none; font-size: 11px; color: var(--ink-3); }
@@ -3244,7 +3245,12 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
         <label class="ml-f"><span>单账号配额（积分）</span><input id="mrlDlgCreditAcc" inputmode="numeric" placeholder="0 = 不限"><span class="hint">0 = 不限。</span></label>
         <label class="ml-f"><span>本模型号池总配额（积分）</span><input id="mrlDlgCreditPool" inputmode="numeric" placeholder="0 = 不限"><span class="hint">0 = 不限。</span></label>
         <label class="ml-f"><span>备注</span><input id="mrlDlgNote" placeholder="选填，例如：给主力模型留余量" maxlength="120"><span class="hint">只给自己看，不影响计算。</span></label>
-        <label class="ml-f wide" id="mrlDlgChainField"><span>自定义备用模型顺序（可选，填了优先）</span><textarea id="mrlDlgChain" spellcheck="false" placeholder="例如：deepseek-v4-flash, hy4flash-free"></textarea><span class="hint" id="mrlDlgChainHint">逗号或换行分隔；留空就按上面的「备用模型来源」自动匹配。</span></label>
+        <div class="ml-f wide" id="mrlDlgChainField">
+          <label for="mrlDlgChain">自定义备用模型顺序（可选，优先使用）</label>
+          <select id="mrlDlgChainPick" aria-label="按区域添加备用模型"></select>
+          <textarea id="mrlDlgChain" spellcheck="false" aria-describedby="mrlDlgChainHint" placeholder="例如 cn:deepseek-v4.1-flash, global:deepseek-v4.1-flash"></textarea>
+          <span class="hint" id="mrlDlgChainHint">可从上方添加，或按顺序输入模型名，用逗号或换行分隔。</span>
+        </div>
         <label class="ml-f wide"><span>单号独立配额</span><textarea id="mrlDlgAccOverrides" spellcheck="false" placeholder="留空 = 每个账号各自按单账号配额计算；需要单独改某个号时每行写 uid=token，如u10249757=190000000"></textarea><span class="hint">每行 uid=token；默认留空，表示每个号都各自按上面的单号配额计算，不是所有号共用一份。</span></label>
       </div>
       <div class="ml-pv" id="mrlPreview"><div class="hint">点「预览」看这套设置会算成什么配额、走哪条链。</div></div>
