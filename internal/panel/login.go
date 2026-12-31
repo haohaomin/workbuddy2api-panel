@@ -534,8 +534,9 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	st.AuthURL = loginsite.DecorateAuthURL(st.AuthURL, site, loginDeviceNonce(), loginsite.NewLoginSessionID())
 	p.loginMu.Lock()
 	// 顺手回收过期会话，防"开弹窗走开"的 state 滞留。
+	now := time.Now()
 	for s, sess := range p.logins {
-		if time.Since(sess.created) > loginTTL {
+		if sess.expired(now) {
 			delete(p.logins, s)
 		}
 	}
@@ -577,6 +578,15 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	p.loginMu.Lock()
 	sess, known := p.logins[state]
+	if known && sess.expired(time.Now()) {
+		delete(p.logins, state)
+		known = false
+	}
+	if known && sess.result != nil {
+		p.loginMu.Unlock()
+		writeJSON(w, http.StatusOK, sess.result)
+		return
+	}
 	if known && sess.processing {
 		p.loginMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"done": false, "message": "正在写入凭据…"})
@@ -594,7 +604,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusGone, "login session 已过期，请关闭后重新添加账号")
 		return
 	}
-	// 失败路径复位闸门，供用户重试（成功路径 delete(state) 已经清掉）。
+	// 失败路径复位闸门，供用户重试；成功路径已换成只读结果。
 	defer func() {
 		p.loginMu.Lock()
 		if s, ok := p.logins[state]; ok {
@@ -800,14 +810,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		log.Printf("panel: 登录后余额校验失败 uid=%s: %v", acct.UID, err)
 	}
 
-	p.loginMu.Lock()
-	delete(p.logins, state)
-	p.loginMu.Unlock()
 	if isNewAccount {
 		p.StartNewAccountTasks(acct.UID)
 	}
 	log.Printf("panel: 新账号已热加载 uid=%s nickname=%q realm=%s（免重启生效）", acct.UID, acct.Nickname, sess.realm)
-	writeJSON(w, http.StatusOK, map[string]any{
+	result := map[string]any{
 		"done":            true,
 		"uid":             acct.UID,
 		"nickname":        acct.Nickname,
@@ -817,7 +824,13 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		"checkin_message": checkinMsg,
 		"balance_error":   balanceErr,
 		"proxy":           bound,
-	})
+	}
+	// 先保存结果再写响应。断网重试只回放结果，不重复落盘或执行登录后任务。
+	// 替换整个会话，及时释放登录期间暂存的凭据和路由信息。
+	p.loginMu.Lock()
+	p.logins[state] = loginSession{created: sess.created, completedAt: time.Now(), result: result}
+	p.loginMu.Unlock()
+	writeJSON(w, http.StatusOK, result)
 }
 
 // saveLoginAuth 登录结果落盘并入池，返回登录的是否池里原本没有的号。

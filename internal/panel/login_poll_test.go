@@ -48,6 +48,7 @@ const ctx = {
   loginState: 'st1',
   loginTimer: 7,
   loginStartAt: 0,
+  loginFlow: { controller: new AbortController(), polling: false, finished: false, closeTimer: null },
 };
 vm.createContext(ctx);
 vm.runInContext(src.slice(start, end) + '\nthis.pollLogin = pollLogin; this.getFails = () => pollFails; this.getTimer = () => loginTimer;', ctx);
@@ -68,12 +69,14 @@ const out = {};
   out.terminalText = els['addErr'].textContent;
 
   // 3) 成功：作废 packages 缓存 + 回显余额校验失败。
+  ctx.loginFlow.finished = false;
   apiImpl = async () => ({ done: true, uid: 'u1', nickname: 'n', credits: -1, credits_total: 0, balance_error: '401 invalid token' });
   await ctx.pollLogin();
   out.invalidated = invalidated;
   out.doneText = els['addDone'].textContent;
 
   // 4) pending 超过 90s：浏览器侧可能已报「登录失败」，面板不能一直无声等待。
+  ctx.loginFlow.finished = false;
   els['addErr'].hidden = true;
   apiImpl = async () => ({ done: false, message: 'code=11217 msg=login ing...' });
   ctx.loginStartAt = Date.now() - 95000;

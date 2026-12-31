@@ -3316,7 +3316,9 @@ $('cfgForm').onsubmit = async ev => {
 // 导入预览态的暂存：{files: File[], ready: bool, result?: 预览响应}。
 // 只活到确认导入或关闭弹窗为止；File 对象本身在浏览器里，再次 POST 时重发即可。
 let importPending = null;
+let loginFlow = null;
 function openAdd() {
+  resetLoginFlow();
   $('addVeil').classList.add('on');
   // 重置到登录标签
   switchAddTab('login');
@@ -3351,6 +3353,9 @@ document.querySelectorAll('#addTabs .tab').forEach(b => {
   b.onclick = () => switchAddTab(b.dataset.tab);
 });
 function startAddLogin() {
+  resetLoginFlow();
+  const flow = { controller: new AbortController(), polling: false, finished: false, closeTimer: null };
+  loginFlow = flow;
   // 站点（官方域表 cn/intl/workbuddy）：面板只传 site，realm 由后端按站点表决定，
   // 避免前端自己维护一份域表。
   const site = (document.querySelector('input[name="addSite"]:checked') || {}).value || 'cn';
@@ -3365,7 +3370,8 @@ function startAddLogin() {
   if (deviceId) deviceBody.device_id = deviceId;
   $('btnStartLogin').disabled = true;
   $('addLoad').hidden = false; $('addErr').hidden = true; $('addRoute').hidden = true;
-  api('login/start', { method: 'POST', body: JSON.stringify({ site, proxy, ...deviceBody }) }).then(r => {
+  return api('login/start', { method: 'POST', body: JSON.stringify({ site, proxy, ...deviceBody }), signal: flow.controller.signal }).then(r => {
+    if (loginFlow !== flow) return;
     loginState = r.state;
     loginStartAt = Date.now();
     $('addUrl').textContent = r.url;
@@ -3389,8 +3395,9 @@ function startAddLogin() {
     $('btnStartLogin').hidden = true;
     $('btnCopyUrl').hidden = false; $('btnOpenUrl').hidden = false;
     pollFails = 0;
-  loginTimer = setInterval(pollLogin, 3000);
+    loginTimer = setInterval(pollLogin, 3000);
   }).catch(e => {
+    if (loginFlow !== flow || e.name === 'AbortError') return;
     $('addLoad').hidden = true;
     $('btnStartLogin').disabled = false;
     $('addErr').hidden = false;
@@ -3398,18 +3405,34 @@ function startAddLogin() {
   });
 }
 function stopPoll() { if (loginTimer) { clearInterval(loginTimer); loginTimer = null; } }
+function resetLoginFlow() {
+  stopPoll();
+  if (loginFlow) {
+    loginFlow.controller.abort();
+    if (loginFlow.closeTimer !== null) clearTimeout(loginFlow.closeTimer);
+  }
+  loginFlow = null;
+  loginState = null;
+  loginStartAt = 0;
+  pollFails = 0;
+}
 // pollFails 连续查询失败计数：网络抖动不该让用户以为「重新登录没用」。OAuth 可能已经在
 // 浏览器侧完成，只是这次没收到结果——停掉轮询账号就永远不入池。
 let pollFails = 0;
 const POLL_MAX_FAILS = 20;
 async function pollLogin() {
-  if (!loginState) return;
+  const flow = loginFlow;
+  const state = loginState;
+  if (!state || !flow || flow.polling || flow.finished) return;
+  flow.polling = true;
   try {
-    const r = await api('login/poll?state=' + encodeURIComponent(loginState));
+    const r = await api('login/poll?state=' + encodeURIComponent(state), { signal: flow.controller.signal });
+    if (loginFlow !== flow || loginState !== state) return;
     pollFails = 0;
     if (r.fatal) {
       // 上游许可类终态（席位满 / 许可证过期 / 试用到期）：重试无意义，直接把上游
       // 原话给用户（官方 SignLicenseError 行为）。
+      flow.finished = true;
       stopPoll();
       $('addReady').hidden = true;
       $('addErr').hidden = false;
@@ -3417,6 +3440,7 @@ async function pollLogin() {
       return;
     }
     if (r.done) {
+      flow.finished = true;
       stopPoll();
       $('addReady').hidden = true;
       $('addDone').hidden = false;
@@ -3424,7 +3448,11 @@ async function pollLogin() {
       const via = r.proxy ? ' · 出口 ' + r.proxy : '';
       $('addDone').textContent = '已添加 ' + remarkText(r.uid, r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + via + '，账号已载入池中' + warn;
       invalidatePackages(); // 凭据换新：缓存里的旧 401 行必须作废
-      setTimeout(() => { closeAdd(); loadOverview(true); }, 1600);
+      flow.closeTimer = setTimeout(() => {
+        if (loginFlow !== flow) return;
+        closeAdd();
+        loadOverview(true);
+      }, 1600);
     }
     // 浏览器侧一旦显示「登录失败」，这边只会一直 pending 到 15 分钟 TTL，用户盯着
     // 「等待中」不知道要不要重来。90s 后给一次可操作提示，别让他空等。
@@ -3433,7 +3461,9 @@ async function pollLogin() {
       $('addErr').textContent = '仍在等待浏览器完成登录。若浏览器已显示「登录失败」，请关闭本窗口重新获取授权链接（链接 15 分钟内有效）。';
     }
   } catch (e) {
+    if (loginFlow !== flow || loginState !== state || e.name === 'AbortError') return;
     if (e.status === 404 || e.status === 410) {
+      flow.finished = true;
       stopPoll();
       $('addReady').hidden = true;
       $('addErr').hidden = false;
@@ -3442,6 +3472,7 @@ async function pollLogin() {
     }
     pollFails++;
     if (pollFails >= POLL_MAX_FAILS) {
+      flow.finished = true;
       stopPoll();
       $('addReady').hidden = true;
       $('addErr').hidden = false;
@@ -3450,10 +3481,12 @@ async function pollLogin() {
     }
     $('addErr').hidden = false;
     $('addErr').textContent = '网络中断，自动重试中（' + pollFails + '/' + POLL_MAX_FAILS + '）：' + e.message;
+  } finally {
+    flow.polling = false;
   }
 }
 function closeAdd() {
-  stopPoll(); loginState = null; $('addVeil').classList.remove('on');
+  resetLoginFlow(); $('addVeil').classList.remove('on');
   // 导入预览态一并清掉：关掉弹窗再打开时不该还挂着上一次的文件和「确认导入」。
   importPending = null;
   $('importPreview').hidden = true;

@@ -399,9 +399,7 @@ func runPoll(site loginsite.Site, statePath string, client *http.Client, out io.
 	// login/account 真机带 x-domain + Bearer + 三个 x-no-*（无 x-no-authorization）。
 	acctHeaders := withExtra(commonHeaders(site), site.HeadersForAccount(tok.AccessToken))
 	acctRaw, _, errAcct := doJSON(client, http.MethodGet, site.API+"/v2/plugin/login/account?state="+ls.State, acctHeaders, nil)
-	if errAcct == nil {
-		_ = json.Unmarshal(acctRaw, &acct)
-	} else {
+	if errAcct != nil {
 		var envErr *envelopeError
 		if errors.As(errAcct, &envErr) {
 			if loginsite.CodeFatal(envErr.Code) {
@@ -411,9 +409,22 @@ func runPoll(site loginsite.Site, statePath string, client *http.Client, out io.
 				fatal("账号信息尚未就绪（code=%d）。请稍等几秒再按 y 重试", envErr.Code)
 			}
 		}
+		fatal("account endpoint error: %v（登录状态已保留，可重试 poll）", errAcct)
+		return
+	}
+	if err := json.Unmarshal(acctRaw, &acct); err != nil {
+		fatal("parse account: %v（登录状态已保留，可重试 poll）", err)
+		return
+	}
+	if strings.TrimSpace(acct.UID) == "" {
+		fatal("account endpoint returned no uid（登录状态已保留，可重试 poll）")
+		return
 	}
 	raw, _ = json.Marshal(buildLoginOutput(tok, site.Realm, acct))
-	fmt.Fprintln(out, string(raw))
+	if _, err := fmt.Fprintln(out, string(raw)); err != nil {
+		fatal("write login result: %v（登录状态已保留，可重试 poll）", err)
+		return
+	}
 	os.Remove(statePath)
 }
 

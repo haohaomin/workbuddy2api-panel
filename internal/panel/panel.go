@@ -260,6 +260,9 @@ func (p *Panel) unlockAccount(uid string) {
 // 防止"开了添加账号弹窗就走开"的会话永久滞留。
 const loginTTL = 15 * time.Minute
 
+// 成功结果短暂保留，允许客户端在响应丢失后重试；不保存访问/刷新凭据。
+const loginResultTTL = 2 * time.Minute
+
 // modelsCacheTTL 面板模型列表的结果缓存时长（测试可注入短值）。只缓存「零
 // fetchErr」的完整成功响应；部分失败的结果每次照常重探，直到拿到干净目录。
 var modelsCacheTTL = 60 * time.Second
@@ -274,7 +277,10 @@ type modelsCacheEntry struct {
 // loginSession 进行中的 OAuth 会话：创建时刻 + realm（cn/global，用于落盘与端点切换）。
 type loginSession struct {
 	created time.Time
-	realm   string // "cn" / "global"，缺省 cn
+	// result 发布后只读；完成时间单独计时，临近授权截止时完成也能重试。
+	completedAt time.Time
+	result      map[string]any
+	realm       string // "cn" / "global"，缺省 cn
 	// site 登录站点（cn/intl/workbuddy，对齐官方域表）。决定 poll 用哪套端点：
 	// 国际域 codebuddy.ai 与 workbuddy.ai 同后端不同主机，混用会把请求打到非签发域。
 	// 空 = 老会话/未指定，按 cn 处理（siteOrDefault 归一）。
@@ -307,6 +313,14 @@ type loginSession struct {
 	// lastMsg 上一次落日志的上游结果。前端每 3s 一轮、最长 loginTTL，逐轮记日志会
 	// 把 15 分钟刷成 300 行，真正的一次性错误反被淹掉；只在结果变化时记一行。
 	lastMsg string
+}
+
+func (s loginSession) expired(now time.Time) bool {
+	if s.result != nil {
+		return now.Sub(s.completedAt) >= loginResultTTL
+	}
+	// 已开始的凭据写入允许收尾；到期后不再发起新的授权查询。
+	return !s.processing && now.Sub(s.created) >= loginTTL
 }
 
 // New 构建面板。
