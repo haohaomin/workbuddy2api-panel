@@ -31,7 +31,7 @@ func TestAddAccountProxySelectorWiring(t *testing.T) {
 	}
 	src := string(js)
 	for _, want := range []string{
-		`JSON.stringify({ site, proxy })`,
+		`JSON.stringify({ site, proxy, ...deviceBody })`,
 		`function fillAddProxyOptions()`,
 		`function proxyExitText(p)`,
 		`function proxyChoiceLabel(p)`,

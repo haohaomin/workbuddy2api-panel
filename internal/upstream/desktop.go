@@ -110,10 +110,19 @@ func (c *Client) desktopHost(a *auth.Auth) string {
 	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(base, "https://"), "http://"), "/")
 }
 
-// deriveID 由 uid 稳定派生一个 36 位 hex 设备标识（machineId/qimei36 复用），
-// 幂等：同一账号每次生成相同值，模拟固定设备。
+// deriveID 由设备身份稳定派生一个 36 位 hex 设备标识（machineId/qimei36 复用），
+// 幂等：同一设备每次生成相同值，模拟固定设备。种子优先取账号持久化的 DeviceID
+// （登录 state 的 X-Device-Id 同源），让登录设备与运行期 report 设备标识对应；
+// 没有 DeviceID 的旧账号沿用 uid 派生，行为不变。
 func deriveID(a *auth.Auth, salt string) string {
-	sum := sha256.Sum256([]byte(salt + ":" + a.UID))
+	seed := ""
+	if a != nil {
+		seed = a.UID
+		if id := a.DeviceIDValue(); id != "" {
+			seed = id
+		}
+	}
+	sum := sha256.Sum256([]byte(salt + ":" + seed))
 	return hex.EncodeToString(sum[:18]) // 36 hex chars
 }
 

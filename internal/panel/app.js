@@ -3329,6 +3329,7 @@ function openAdd() {
   $('addQr').hidden = true; $('addQr').innerHTML = ''; // 上一次的 state 已作废，二维码不留
   $('addRoute').hidden = true; $('addRoute').textContent = '';
   if ($('addProxy')) $('addProxy').value = 'auto';
+  for (const id of ['addUid', 'addDeviceToken', 'addDeviceId']) if ($(id)) $(id).value = '';
   fillAddProxyOptions();
   api('proxies').then(d => { proxyData = d; fillAddProxyOptions(); }).catch(() => {});
   $('btnStartLogin').hidden = false; $('btnStartLogin').disabled = false;
@@ -3355,9 +3356,16 @@ function startAddLogin() {
   const site = (document.querySelector('input[name="addSite"]:checked') || {}).value || 'cn';
   // 出口：auto = 后端随机挑可用代理；direct = 直连；region:<key> = 按地区分配；其余为指定节点 ID。
   const proxy = ($('addProxy') && $('addProxy').value) || 'auto';
+  const deviceBody = {};
+  const uid = ($('addUid') && $('addUid').value || '').trim();
+  const deviceToken = ($('addDeviceToken') && $('addDeviceToken').value || '').trim();
+  const deviceId = ($('addDeviceId') && $('addDeviceId').value || '').trim();
+  if (uid) deviceBody.uid = uid;
+  if (deviceToken) deviceBody.device_token = deviceToken;
+  if (deviceId) deviceBody.device_id = deviceId;
   $('btnStartLogin').disabled = true;
   $('addLoad').hidden = false; $('addErr').hidden = true; $('addRoute').hidden = true;
-  api('login/start', { method: 'POST', body: JSON.stringify({ site, proxy }) }).then(r => {
+  api('login/start', { method: 'POST', body: JSON.stringify({ site, proxy, ...deviceBody }) }).then(r => {
     loginState = r.state;
     loginStartAt = Date.now();
     $('addUrl').textContent = r.url;

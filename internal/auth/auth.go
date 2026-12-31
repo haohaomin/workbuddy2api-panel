@@ -47,6 +47,12 @@ type Auth struct {
 	// 顶层 device_token 也会被解析（与桌面端共用状态文件的部署方式）。
 	DeviceToken string
 
+	// DeviceID 持久化设备身份（小写 UUIDv4），来源 auth 文件顶层 device_id 键。
+	// 登录链路把它作为 auth/state 的 X-Device-Id / X-Channel-Device-Id 发送，
+	// 运行期 report 的 machineId/qimei36/sessionId 也由它派生：同一账号重登与
+	// 日常使用始终是同一台设备。空 = 旧账号/未记录，保持原有按 uid 派生行为。
+	DeviceID string
+
 	// 来源文件是新版桌面端的 $wbEncrypted 加密形态（见 wbencrypted.go）时才非零：
 	//   - wbSealed：原本是信封的字段路径（"auth.accessToken" / 扁平形 "accessToken"）；
 	//   - wbDoc：解密后的整份文档。SaveAtomic 以它为底回写，桌面端自己的字段（phoneNumber、
@@ -56,6 +62,16 @@ type Auth struct {
 	wbSealed        map[string]bool
 	wbDoc           map[string]any
 	expiresAtMillis bool
+}
+
+// DeviceIDValue 并发安全地读取持久化设备身份（空 = 旧账号/未记录）。
+func (a *Auth) DeviceIDValue() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.DeviceID
 }
 
 // Lock 供同进程内其他包（upstream.RefreshToken）在改写 Auth 字段期间加锁。
@@ -396,6 +412,8 @@ func Parse(raw []byte) (*Auth, error) {
 			} `json:"account"`
 			// DeviceToken 顶层 device_token（嵌套形与扁平形共用；手写时无需嵌进 auth 对象）。
 			DeviceToken string `json:"device_token"`
+			// DeviceID 顶层 device_id（嵌套形与扁平形共用）。
+			DeviceID string `json:"device_id"`
 		}
 		if err := json.Unmarshal(raw, &n); err != nil {
 			return nil, fmt.Errorf("storage_parse_error: %w", err)
@@ -410,6 +428,7 @@ func Parse(raw []byte) (*Auth, error) {
 			EnterpriseID: n.Account.EnterpriseID,
 			Nickname:     n.Account.Nickname,
 			DeviceToken:  n.DeviceToken,
+			DeviceID:     n.DeviceID,
 		}
 	} else {
 		var f struct {
@@ -422,6 +441,7 @@ func Parse(raw []byte) (*Auth, error) {
 			EnterpriseID string `json:"enterpriseId"`
 			Nickname     string `json:"nickname"`
 			DeviceToken  string `json:"device_token"`
+			DeviceID     string `json:"device_id"`
 		}
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return nil, fmt.Errorf("storage_parse_error: %w", err)
@@ -436,6 +456,7 @@ func Parse(raw []byte) (*Auth, error) {
 			EnterpriseID: f.EnterpriseID,
 			Nickname:     f.Nickname,
 			DeviceToken:  f.DeviceToken,
+			DeviceID:     f.DeviceID,
 		}
 	}
 	if strings.TrimSpace(a.AccessToken) == "" {
@@ -510,6 +531,10 @@ func (a *Auth) SaveAtomic() error {
 		if a.DeviceToken != "" {
 			doc["device_token"] = a.DeviceToken
 		}
+		// DeviceID 非空才写回顶层 device_id（旧文件不引入空键）。
+		if a.DeviceID != "" {
+			doc["device_id"] = a.DeviceID
+		}
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -565,6 +590,7 @@ func (a *Auth) wbOverlayLocked() map[string]any {
 	set(accObj, "enterpriseId", a.EnterpriseID, a.EnterpriseID == "")
 	set(accObj, "nickname", a.Nickname, a.Nickname == "")
 	set(doc, "device_token", a.DeviceToken, a.DeviceToken == "")
+	set(doc, "device_id", a.DeviceID, a.DeviceID == "")
 	return doc
 }
 
@@ -622,7 +648,7 @@ func (a *Auth) AdoptNewer(src *Auth) bool {
 	in := Auth{
 		AccessToken: src.AccessToken, RefreshToken: src.RefreshToken, ExpiresAt: src.ExpiresAt,
 		Domain: src.Domain, realm: src.realm, EnterpriseID: src.EnterpriseID,
-		Nickname: src.Nickname, DeviceToken: src.DeviceToken, wbSealed: src.wbSealed,
+		Nickname: src.Nickname, DeviceToken: src.DeviceToken, DeviceID: src.DeviceID, wbSealed: src.wbSealed,
 	}
 	src.mu.Unlock()
 	a.mu.Lock()
@@ -635,7 +661,7 @@ func (a *Auth) AdoptNewer(src *Auth) bool {
 	}
 	a.AccessToken, a.RefreshToken, a.ExpiresAt = in.AccessToken, in.RefreshToken, in.ExpiresAt
 	a.Domain, a.realm, a.EnterpriseID = in.Domain, in.realm, in.EnterpriseID
-	a.Nickname, a.DeviceToken, a.wbSealed = in.Nickname, in.DeviceToken, in.wbSealed
+	a.Nickname, a.DeviceToken, a.DeviceID, a.wbSealed = in.Nickname, in.DeviceToken, in.DeviceID, in.wbSealed
 	return true
 }
 

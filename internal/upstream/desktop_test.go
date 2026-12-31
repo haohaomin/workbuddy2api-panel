@@ -120,3 +120,25 @@ func TestSetAppearanceTheme(t *testing.T) {
 		t.Errorf("body=%v want kind=theme resource_key=theme-tkmw7j", got)
 	}
 }
+
+// TestDesktopDeviceIDSeedsReport 设备标识优先由持久化 DeviceID 派生：同一设备
+// （同一 DeviceID）跨账号得到同一 machineId；没有 DeviceID 的旧账号仍按 uid 派生。
+func TestDesktopDeviceIDSeedsReport(t *testing.T) {
+	const dev = "11111111-1111-4111-8111-111111111111"
+	a := &auth.Auth{UID: "u-1", DeviceID: dev}
+	b := &auth.Auth{UID: "u-2", DeviceID: dev}
+	fa, fb := desktopFingerprint(a), desktopFingerprint(b)
+	if fa["machineId"] != fb["machineId"] {
+		t.Errorf("同一 DeviceID 的 machineId 不一致: %v vs %v", fa["machineId"], fb["machineId"])
+	}
+	if fa["machineId"] != deriveID(a, "machine") {
+		t.Errorf("machineId 未按 DeviceID 派生")
+	}
+	if fa["machineId"] == deriveID(&auth.Auth{UID: "u-1"}, "machine") {
+		t.Errorf("带 DeviceID 的账号仍按 uid 派生，设备身份未生效")
+	}
+	legacy := desktopFingerprint(&auth.Auth{UID: "u-1"})
+	if legacy["machineId"] != deriveID(&auth.Auth{UID: "u-1"}, "machine") {
+		t.Errorf("无 DeviceID 的旧账号应按 uid 派生")
+	}
+}

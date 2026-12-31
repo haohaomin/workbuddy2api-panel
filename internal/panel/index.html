@@ -3049,6 +3049,19 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             </select>
           </div>
           <div class="hint" style="font-size:12px;margin-top:-4px;margin-bottom:8px">可手动指定出口 IP，或选择「固定地区」；添加后账号固定在该地区代理组，节点故障只在本地区内切换。选「自动」时从可用代理里随机挑一条。</div>
+          <div class="realm-row" style="padding-top:10px">
+            <label class="realm-opt" for="addUid" style="cursor:default">账号 UID：</label>
+            <input id="addUid" placeholder="重登已有账号时填写（可选）" style="width:auto;min-width:240px;max-width:100%;padding:4px 8px;font-size:12.5px">
+          </div>
+          <div class="realm-row" style="padding-top:6px">
+            <label class="realm-opt" for="addDeviceToken" style="cursor:default">设备令牌：</label>
+            <input id="addDeviceToken" placeholder="v3:...（可选，留空走按号/默认来源）" style="width:auto;min-width:240px;max-width:100%;padding:4px 8px;font-size:12.5px">
+          </div>
+          <div class="realm-row" style="padding-top:6px">
+            <label class="realm-opt" for="addDeviceId" style="cursor:default">设备 ID：</label>
+            <input id="addDeviceId" placeholder="UUIDv4（可选，留空自动生成并保存）" style="width:auto;min-width:240px;max-width:100%;padding:4px 8px;font-size:12.5px">
+          </div>
+          <div class="hint" style="font-size:12px;margin-top:6px">设备令牌与设备 ID 按账号持久化：同一账号重登与日常请求使用同一台设备。新号首次登录可先填该号专属令牌；重登已有账号只填 UID 即可复用已保存的设备身份。</div>
         </div>
         <div id="addLoad" class="state" hidden><span class="dots">正在获取授权链接</span></div>
         <div id="addReady" hidden>

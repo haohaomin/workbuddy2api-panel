@@ -5,8 +5,9 @@
 //  1. 按号内存推送（PUT /panel/api/accounts/{uid}/device_token）
 //  2. upstream.device_token_file：目录模式按 <dir>/<uid>.txt → <dir>/<uid>（缺号严格
 //     不回退）；单文件模式非空即用；登录发起（uid 空）目录模式查 default.txt
-//  3. 全局内存推送（PUT /panel/api/device_token）
-//  4. 账号凭证 device_token
+//  3. 全局内存推送（PUT /panel/api/device_token）；手动推送优先于账号凭证，
+//     内置供给器（auto）写入的全局令牌在账号已有 device_token 时让位
+//  4. 账号凭证 device_token（登录时按号指定/按号来源落盘）
 //  5. upstream.device_token 静态全局兜底（按号推送生效且无全局推送时，已知 uid 不回退）
 //
 // 国际版（realm=global）默认不发该头（避免多号共用同一设备令牌被关联），
@@ -296,8 +297,9 @@ func (c *Client) resolveDeviceToken(a *auth.Auth) string {
 			return "" // 目录模式缺号：严格不回退，避免跨号共用令牌
 		}
 	}
-	// 3) 全局推送
-	if snap.global != "" {
+	// 3) 全局推送：手动推送优先于账号凭证；内置 SDK 供给器写入的 auto 全局令牌
+	// 只是兜底——账号自己有登录时落盘的按号令牌时，不让它被全局令牌覆盖。
+	if snap.global != "" && (!snap.globalAuto || (a == nil || a.DeviceToken == "")) {
 		return snap.global
 	}
 	// 按号推送生效且无全局推送：已知 uid 不回退静态兜底（防串用）。
@@ -310,6 +312,38 @@ func (c *Client) resolveDeviceToken(a *auth.Auth) string {
 	}
 	// 5) 配置静态全局
 	return cfgTok
+}
+
+// LoginDeviceTokenFor 登录链路的按号设备令牌：先按 uid 取按号推送 / 目录文件
+// （<dir>/<uid>.txt），其次用账号凭证里已落盘的 accountToken，没有则回退
+// LoginDeviceToken（default.txt / 全局推送 / 静态配置）。
+// 登录发起时已知 uid（重登已有账号）或调用方显式指定 uid 时用它，使 auth/state、
+// auth/token 与登录后的运行期使用同一枚按号令牌。global 账号默认不发（intl 开关除外）。
+func (c *Client) LoginDeviceTokenFor(uid string, global bool, accountToken string) string {
+	if c == nil {
+		return ""
+	}
+	_, _, intl := c.deviceTokenConfig()
+	if global && !intl {
+		return ""
+	}
+	if uid != "" {
+		snap := c.snapshotPushed(uid, time.Now())
+		if snap.perUID != "" {
+			return snap.perUID
+		}
+		_, cfgFile, _ := c.deviceTokenConfig()
+		if cfgFile != "" {
+			if tok, _ := readDeviceTokenSource(cfgFile, uid); tok != "" {
+				return tok
+			}
+		}
+		// 账号凭证里已落盘的令牌（上次登录写入）：重登时继续用同一枚。
+		if accountToken != "" {
+			return accountToken
+		}
+	}
+	return c.LoginDeviceToken()
 }
 
 // LoginDeviceToken 登录链路（auth/state、auth/token）使用的设备令牌。

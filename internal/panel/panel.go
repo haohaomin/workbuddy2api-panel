@@ -293,6 +293,14 @@ type loginSession struct {
 	// proxyRegion 加号时用户选了「固定地区」：落盘为 region 绑定，节点故障时
 	// 只在本地区内自动换节点。
 	proxyRegion string
+	// deviceID 本次登录使用的持久化设备身份（auth/state 的 X-Device-Id /
+	// X-Channel-Device-Id）。登录完成写入账号 auth 的 device_id；重登已知账号时
+	// 复用原值，使同一账号每次登录与运行期都是同一台设备。
+	deviceID string
+	// deviceToken 本次登录使用的设备令牌（auth/state、auth/token 的 X-Device-Token）。
+	// 优先级：发起时显式指定 > 登录环境变量 > 按号（uid 已知时）> 默认链路。
+	// 登录完成写入账号 auth 的 device_token。
+	deviceToken string
 	// processing 该 state 正在落盘（含签到/余额校验等副作用）。前端每 3s 轮询，而成功
 	// 分支的副作用可能耗时数秒：没有这个闸门，第二个并发 poll 会把整段流程再跑一遍。
 	processing bool

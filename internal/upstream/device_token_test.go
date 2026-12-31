@@ -396,3 +396,68 @@ func resetDeviceTokenFileCache(path string) (restore func()) {
 		once.Do(func() { invalidateDeviceTokenFileCache() })
 	}
 }
+
+// TestLoginDeviceTokenForPerUID 登录链路的按号令牌：按号推送 > 目录 <uid>.txt >
+// 账号凭证 > default.txt / 全局 / 静态；国际版默认不发。
+func TestLoginDeviceTokenForPerUID(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "u1.txt"), []byte("v3:tok-u1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "default.txt"), []byte("v3:tok-default\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	save := resetDeviceTokenFileCache("")
+	defer save()
+	c := &Client{DeviceTokenFile: dir, DeviceToken: "v3:tok-config"}
+
+	if got := c.LoginDeviceTokenFor("u1", false, "v3:tok-auth"); got != "v3:tok-u1" {
+		t.Errorf("uid dir token = %q want v3:tok-u1", got)
+	}
+	if got := c.LoginDeviceTokenFor("u2", false, "v3:tok-auth"); got != "v3:tok-auth" {
+		t.Errorf("account fallback = %q want v3:tok-auth", got)
+	}
+	if got := c.LoginDeviceTokenFor("u3", false, ""); got != "v3:tok-default" {
+		t.Errorf("default fallback = %q want v3:tok-default", got)
+	}
+	if got := c.LoginDeviceTokenFor("", false, ""); got != "v3:tok-default" {
+		t.Errorf("empty uid = %q want v3:tok-default", got)
+	}
+	if got := c.LoginDeviceTokenFor("u1", true, "v3:tok-auth"); got != "" {
+		t.Errorf("global default should be empty, got %q", got)
+	}
+	c.SetDeviceTokenConfig("v3:tok-config", dir, true)
+	if got := c.LoginDeviceTokenFor("u1", true, ""); got != "v3:tok-u1" {
+		t.Errorf("global with intl=true = %q want v3:tok-u1", got)
+	}
+
+	// 按号推送优先级最高。
+	if _, err := c.SetPushedDeviceToken("u1", "v3:tok-push", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.LoginDeviceTokenFor("u1", false, "v3:tok-auth"); got != "v3:tok-push" {
+		t.Errorf("per-uid push = %q want v3:tok-push", got)
+	}
+}
+
+// TestAutoGlobalTokenDoesNotShadowAccountToken 内置供给器写入的 auto 全局令牌是
+// 兜底：账号自己有按号令牌（登录落盘）时不被它覆盖；手动全局推送仍优先。
+func TestAutoGlobalTokenDoesNotShadowAccountToken(t *testing.T) {
+	c := &Client{}
+	if err := c.putPushedDeviceToken("", "v3:auto-global", time.Minute, true); err != nil {
+		t.Fatal(err)
+	}
+	a := &auth.Auth{UID: "u1", DeviceToken: "v3:acct-token"}
+	if got := c.resolveDeviceToken(a); got != "v3:acct-token" {
+		t.Errorf("auto global should not shadow account token, got %q", got)
+	}
+	if got := c.resolveDeviceToken(&auth.Auth{UID: "u2"}); got != "v3:auto-global" {
+		t.Errorf("auto global should be fallback for accounts without token, got %q", got)
+	}
+	if _, err := c.SetPushedDeviceToken("", "v3:manual-global", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.resolveDeviceToken(a); got != "v3:manual-global" {
+		t.Errorf("manual global push should still win, got %q", got)
+	}
+}

@@ -163,8 +163,9 @@ func applyHeaders(req *http.Request, h map[string]string) {
 }
 
 // stateHeaders POST /v2/plugin/auth/state 的头族（含 x-device-token 与哨兵）。
-func stateHeaders(site loginSite, deviceToken string) map[string]string {
-	return site.HeadersForState(deviceToken)
+// deviceID 非空时作为持久化设备身份发送 X-Device-Id / X-Channel-Device-Id。
+func stateHeaders(site loginSite, deviceToken, deviceID string) map[string]string {
+	return site.HeadersForStateWithDeviceID(deviceToken, deviceID)
 }
 
 // tokenHeaders GET /v2/plugin/auth/token 的头族（真机唯一不带 x-domain 的端点）。
@@ -302,6 +303,12 @@ func loginDeviceToken() string {
 // 外部来源（目录 default.txt / 单文件 / 全局推送 / 静态配置）。国际版登录站点默认
 // 不发该头（upstream.device_token_intl=true 才发）。空 = 不发。
 func (p *Panel) deviceTokenFor(site loginSite) string {
+	return p.loginDeviceTokenForSite(site, "")
+}
+
+// loginDeviceTokenForSite 登录链路的设备令牌，uid 非空时优先取该号的按号令牌
+// （按号推送 / <dir>/<uid>.txt），使登录与登录后的运行期使用同一枚令牌。
+func (p *Panel) loginDeviceTokenForSite(site loginSite, uid string) string {
 	if v := loginDeviceToken(); v != "" {
 		return v
 	}
@@ -311,7 +318,13 @@ func (p *Panel) deviceTokenFor(site loginSite) string {
 	if site.Realm == loginsite.RealmGlobal && !p.cfg.Upstream.DeviceTokenIntlEnabled() {
 		return ""
 	}
-	return p.cfg.Upstream.LoginDeviceToken()
+	accountToken := ""
+	if uid != "" && p.cfg.Pool != nil {
+		if a := p.cfg.Pool.AuthByUID(uid); a != nil {
+			accountToken = a.DeviceToken
+		}
+	}
+	return p.cfg.Upstream.LoginDeviceTokenFor(uid, site.Realm == loginsite.RealmGlobal, accountToken)
 }
 
 // loginRoute 一次登录（加号）的出站出口。零值 = 直连（loginHTTP 原样出网）；
@@ -443,13 +456,20 @@ func bindLoginProxy(m *proxypool.Manager, uid, proxyID string, auto bool, region
 func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	site := p.loginSite("")
 	proxyChoice := ""
+	var reqBody struct {
+		Realm string `json:"realm"`
+		Site  string `json:"site"`
+		Proxy string `json:"proxy"`
+		// UID 已知账号重登时传入：复用该号已持久化的设备 ID 与按号设备令牌。
+		UID string `json:"uid"`
+		// DeviceToken / DeviceID 显式指定本次登录的设备令牌与设备身份
+		// （新号首次登录时用于按号隔离；留空走默认链路并自动生成设备 ID）。
+		DeviceToken string `json:"device_token"`
+		DeviceID    string `json:"device_id"`
+	}
 	if r.Body != nil {
-		var reqBody struct {
-			Realm string `json:"realm"`
-			Site  string `json:"site"`
-			Proxy string `json:"proxy"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&reqBody); err == nil {
+		// 设备令牌可达 64KiB（真机 v3 令牌 22–30KB），请求体上限跟随令牌上限。
+		if err := json.NewDecoder(io.LimitReader(r.Body, deviceTokenBodyLimit())).Decode(&reqBody); err == nil {
 			proxyChoice = reqBody.Proxy
 			if reqBody.Site != "" {
 				// site 显式优先（官方国际站走 site=intl）。
@@ -458,6 +478,35 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 				site = p.loginSite(loginsite.ForRealm(reqBody.Realm).ID)
 			}
 		}
+	}
+	uid := strings.TrimSpace(reqBody.UID)
+	if uid != "" && !validUID(uid) {
+		writeErr(w, http.StatusBadRequest, "uid: 非法账号标识")
+		return
+	}
+	deviceToken := strings.TrimSpace(reqBody.DeviceToken)
+	if deviceToken != "" {
+		if !upstream.ValidDeviceToken(deviceToken) || len(deviceToken) > upstream.DeviceTokenMaxLen {
+			writeErr(w, http.StatusBadRequest, "device_token: 非法设备令牌（单行可见 ASCII，长度超限）")
+			return
+		}
+	}
+	deviceID := strings.TrimSpace(reqBody.DeviceID)
+	if deviceID != "" && !loginsite.ValidDeviceID(deviceID) {
+		writeErr(w, http.StatusBadRequest, "device_id: 必须是小写 UUIDv4")
+		return
+	}
+	// 重登已知账号且未显式指定：复用账号落盘的设备 ID，保持同一台设备。
+	if deviceID == "" && uid != "" && p.cfg.Pool != nil {
+		if a := p.cfg.Pool.AuthByUID(uid); a != nil {
+			deviceID = a.DeviceIDValue()
+		}
+	}
+	if deviceID == "" {
+		deviceID = loginsite.NewLoginSessionID()
+	}
+	if deviceToken == "" {
+		deviceToken = p.loginDeviceTokenForSite(site, uid)
 	}
 	epState, _, _, _ := loginEndpointsFor(site)
 	// 出口先定下来：auth/state 就是加号的第一个出站，直连与经代理在这里分岔，
@@ -468,7 +517,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// auth/state：真机带 x-device-token（取到才发）+ x-custom-channel-id + 四个 x-no-*。
-	data, status, err := doJSON(route, http.MethodPost, epState, stateHeaders(site, p.deviceTokenFor(site)), []byte("{}"), site)
+	data, status, err := doJSON(route, http.MethodPost, epState, stateHeaders(site, deviceToken, deviceID), []byte("{}"), site)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("auth state (upstream %d): %v", status, err))
 		return
@@ -491,7 +540,8 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.logins[st.State] = loginSession{created: time.Now(), realm: site.Realm, site: site.ID,
-		proxyID: route.proxyID, proxyDirect: explicitDirect, proxyAuto: route.auto, proxyRegion: route.region}
+		proxyID: route.proxyID, proxyDirect: explicitDirect, proxyAuto: route.auto, proxyRegion: route.region,
+		deviceID: deviceID, deviceToken: deviceToken}
 	p.loginMu.Unlock()
 	log.Printf("panel: 发起 OAuth 添加账号 realm=%s site=%s 出口=%s（state=%s...）",
 		site.Realm, site.ID, p.loginRouteLabel(route), st.State[:min(8, len(st.State))])
@@ -563,7 +613,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	//   11217（RetryFetchToken）→ 还没登完，继续轮询；
 	//   12005/11212/11216（席位满/许可证过期/试用到期）→ 终态，立刻把上游 msg
 	//   抛给前端并停轮询（官方 SignLicenseError 行为），不再空转到 TTL。
-	tokRaw, _, err := doJSON(route, http.MethodGet, epToken+state, tokenHeaders(pollSite, p.deviceTokenFor(pollSite)), nil, pollSite)
+	deviceToken := sess.deviceToken
+	if deviceToken == "" {
+		deviceToken = p.deviceTokenFor(pollSite)
+	}
+	tokRaw, _, err := doJSON(route, http.MethodGet, epToken+state, tokenHeaders(pollSite, deviceToken), nil, pollSite)
 	if err != nil {
 		var envErr *loginEnvelopeError
 		if errors.As(err, &envErr) && loginCodeFatal(envErr.Code) {
@@ -654,7 +708,8 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		UID:          acct.UID,
 		EnterpriseID: acct.EnterpriseID,
 		Nickname:     acct.Nickname,
-		DeviceToken:  p.deviceTokenFor(pollSite),
+		DeviceToken:  deviceToken,
+		DeviceID:     sess.deviceID,
 		FilePath:     filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", acct.UID)),
 	}
 	// global 登录：落盘 auth.realm=global（Realm() 按此判域；不写则依赖 domain 后缀回落）。

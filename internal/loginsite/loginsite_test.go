@@ -379,3 +379,21 @@ func TestAuthStateDeviceHeadersCNOnly(t *testing.T) {
 		t.Errorf("国际版不应发设备头: %q %q %q", gl["X-Device-Id"], gl["X-Channel-Device-Id"], gl["X-Device-Name"])
 	}
 }
+
+// TestHeadersForStateWithDeviceID 持久化设备 ID 原样发送且两 id 一致；空值回落到随机。
+func TestHeadersForStateWithDeviceID(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	h := For(SiteCN).HeadersForStateWithDeviceID("tok", id)
+	if h["X-Device-Id"] != id || h["X-Channel-Device-Id"] != id {
+		t.Errorf("持久设备 ID 未原样发送: %q / %q", h["X-Device-Id"], h["X-Channel-Device-Id"])
+	}
+	if !ValidDeviceID(id) || ValidDeviceID("not-a-uuid") || ValidDeviceID("11111111-1111-4111-8111-11111111111G") {
+		t.Errorf("ValidDeviceID 校验结果不对")
+	}
+	if got := For(SiteCN).HeadersForStateWithDeviceID("tok", "")["X-Device-Id"]; got == "" {
+		t.Errorf("空设备 ID 应回落到随机生成")
+	}
+	if got := For(SiteIntl).HeadersForStateWithDeviceID("tok", id)["X-Device-Id"]; got != "" {
+		t.Errorf("国际版不应发送设备 ID: %q", got)
+	}
+}

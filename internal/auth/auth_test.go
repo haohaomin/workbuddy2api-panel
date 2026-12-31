@@ -297,3 +297,41 @@ func TestLoadDirDuplicateUIDWarning(t *testing.T) {
 		t.Errorf("expected WARN with both paths, got output: %s", string(raw))
 	}
 }
+
+// TestDeviceIDParseAndRoundtrip device_id 顶层键在嵌套/扁平形均被解析，SaveAtomic 写回保留。
+func TestDeviceIDParseAndRoundtrip(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	nested := []byte(`{"auth":{"accessToken":"at","refreshToken":"rt","expiresAt":1},"account":{"uid":"u1"},"device_id":"` + id + `"}`)
+	a, err := Parse(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.DeviceID != id {
+		t.Errorf("nested DeviceID = %q want %q", a.DeviceID, id)
+	}
+	flat := []byte(`{"accessToken":"at","refreshToken":"rt","expiresAt":1,"uid":"u2","device_id":"` + id + `"}`)
+	b, err := Parse(flat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.DeviceID != id {
+		t.Errorf("flat DeviceID = %q want %q", b.DeviceID, id)
+	}
+
+	fp := filepath.Join(t.TempDir(), "workbuddy-did.json")
+	c := &Auth{AccessToken: "at", RefreshToken: "rt", ExpiresAt: 1, UID: "u1", DeviceID: id, FilePath: fp}
+	if err := c.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.DeviceID != id {
+		t.Errorf("roundtrip DeviceID = %q want %q", d.DeviceID, id)
+	}
+}

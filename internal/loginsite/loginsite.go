@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -306,6 +307,19 @@ func sentinelNo(noAuth bool) map[string]string {
 //	公共头 + x-domain + 四个 x-no-* + x-custom-channel-id: unknown
 //	+ x-device-token（取到才发；空则不发，不伪造）
 func (s Site) HeadersForState(deviceToken string) map[string]string {
+	return s.HeadersForStateWithDeviceID(deviceToken, "")
+}
+
+// deviceIDPattern 小写 UUIDv4 形态（与 NewLoginSessionID 输出一致）。
+var deviceIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// ValidDeviceID 报告 id 是否为可持久化的小写 UUIDv4 设备标识。
+func ValidDeviceID(id string) bool { return deviceIDPattern.MatchString(id) }
+
+// HeadersForStateWithDeviceID 与 HeadersForState 相同，但设备头使用调用方提供的
+// 持久化设备身份（同一账号重登与日常运行保持同一个 X-Device-Id）；deviceID 为空
+// 时回落到每次请求随机生成，保持旧行为。
+func (s Site) HeadersForStateWithDeviceID(deviceToken, deviceID string) map[string]string {
 	h := s.EndpointHeaders()
 	// 只有 POST 带 Content-Type（真机两条 GET 都没有）。
 	h["Content-Type"] = "application/json"
@@ -319,10 +333,14 @@ func (s Site) HeadersForState(deviceToken string) map[string]string {
 		h["X-Device-Token"] = deviceToken
 	}
 	// 国内版 5.13.1 起 /v2/plugin/auth/state 附加的设备头（国际版 5.12.4 尚未引入，不发）。
-	// X-Device-Id / X-Channel-Device-Id 官方是持久化的随机 UUID v4；网关没有可持久化的
-	// 设备身份，按请求随机生成一个 v4 形态的小写 UUID 即可（同为合法形态）。
+	// X-Device-Id / X-Channel-Device-Id 官方是持久化的随机 UUID v4：面板按账号
+	// 持久化（deviceID）后这里原样发送；没有持久值时才按请求随机生成。
 	if s.Realm == RealmCN {
-		if id := NewLoginSessionID(); id != "" {
+		id := deviceID
+		if id == "" {
+			id = NewLoginSessionID()
+		}
+		if id != "" {
 			h["X-Device-Id"] = id
 			h["X-Channel-Device-Id"] = id
 		}
