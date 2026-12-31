@@ -142,3 +142,55 @@ func TestChatStickySurvivesModelFallback(t *testing.T) {
 		t.Fatalf("会话绑定应收敛到 u2，got %q ok=%v", uid, ok)
 	}
 }
+
+// 国内版没有可用账号时，同名国际版备用模型应按目标区域判断临期候选和已有绑定。
+func TestCrossRealmFallbackExpiringSticky(t *testing.T) {
+	const model = "deepseek-v4.1-flash"
+	for _, tc := range []struct {
+		name, want string
+		bypass     bool
+	}{
+		{"keep existing binding", "bound", false},
+		{"prefer expiring credits", "expiring", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := testPoolWith(
+				&auth.Auth{UID: "bound", Domain: "www.workbuddy.ai", AccessToken: "at-bound", ExpiresAt: 9999999999},
+				&auth.Auth{UID: "expiring", Domain: "www.workbuddy.ai", AccessToken: "at-expiring", ExpiresAt: 9999999999},
+			)
+			p.SetCreditsSnapshot("expiring", demandSnapshot(200, time.Now().Add(2*time.Hour)))
+			p.SetExpiringFirst(true, 3)
+			p.SetExpiringFirstPolicy(100, tc.bypass)
+			sess := session.New(session.Config{
+				TTL: time.Minute, Store: newBindStore(),
+				AvailableForModel: func(m string) []string {
+					if m == "global:"+model {
+						return []string{"bound", "expiring"}
+					}
+					return nil
+				},
+			})
+			sess.Bind("conv-bound", "bound")
+			up := &switchUpstream{}
+			up.replies = append(up.replies, struct {
+				status int
+				body   string
+			}{200, okChatSSE})
+			client := up.client()
+			client.GlobalEnabled, client.ChatBaseGlobal = true, "https://global.test"
+			h := NewHandler(Config{
+				Pool: p, Session: sess, Upstream: client, GlobalEnabled: true,
+				ModelFallback: func() map[string]string { return map[string]string{"cn:" + model: "global:" + model} },
+			})
+			rec := httptest.NewRecorder()
+			body := `{"model":"cn:` + model + `","messages":[],"metadata":{"conversation_id":"conv-bound"}}`
+			h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+			want := switchCall{model: model, auth: "Bearer at-" + tc.want, host: "global.test"}
+			up.mu.Lock()
+			defer up.mu.Unlock()
+			if rec.Code != http.StatusOK || len(up.calls) != 1 || up.calls[0] != want {
+				t.Fatalf("status=%d calls=%+v want=%+v body=%s", rec.Code, up.calls, want, rec.Body)
+			}
+		})
+	}
+}

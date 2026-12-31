@@ -2,7 +2,7 @@
 
 完成一次宿主机配置后，在面板 **配置 → 版本与更新** 点击 **检查更新 → 立即更新** 即可。仅支持 Linux、Docker Engine + Compose v2 或更新版本的单实例服务；宿主机需要 Python 3.9+ 和 systemd。现有 `docker run` 部署需先迁移到 Compose，保留原来的配置、账号和数据挂载。此功能只支持手动更新，不执行面板中的每日定时安装。
 
-网页通过 Unix socket 请求宿主机上的更新服务。更新服务只能操作配置文件中指定的 Compose 项目和服务，拉取源固定为 `ghcr.io/haohaomin/workbuddy2api-panel:latest`。容器中不挂载 Docker socket，也不暴露额外网络端口。网页操作要求配置非空 `api_key`，使用现有面板 Bearer 鉴权。
+网页通过 Unix socket 请求宿主机上的更新服务。更新服务只能操作配置文件中指定的 Compose 项目和服务，拉取源固定为 `ghcr.io/haohaomin/workbuddy2api-panel:latest`。容器中不挂载 Docker socket，也不暴露额外网络端口。网页更新使用现有面板 Bearer 鉴权。更新前请确认容器实际使用的 `api_key` 非空且已替换示例值 `test_key`，否则新版本在默认的容器监听地址上会拒绝启动。
 
 ## 第一次使用先看
 

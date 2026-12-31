@@ -96,6 +96,8 @@ ghcr.io/haohaomin/workbuddy2api-panel:latest
 
 支持 `linux/amd64` 与 `linux/arm64`。生产部署建议固定已验收的镜像版本或 digest。
 
+**部署或更新前请检查 API Key。** 容器默认监听所有网卡，即使宿主机只映射到本地端口，服务也会拒绝使用空密钥或示例值 `test_key` 启动和保存配置。在挂载的 `config.json` 中设置独立的 `api_key`，根目录的 `docker-compose.yml` 也支持从 `.env` 传入 `WB2A_API_KEY`，非空时优先使用环境变量。更换后同步更新客户端和网关配置。
+
 **第一次部署注意：容器能运行，不代表已开启网页更新。** 只拉取镜像或完成公网部署模板，默认仍通过 Compose 更新。想在网页点击更新，必须再完成 [宿主机更新器的一次性安装和验收](scripts/docker-updater/README.md)。之后在 **WorkBuddy 面板 → 配置 → 版本与更新** 操作；不是 New API 的管理页面。
 
 - **公网入口、用户 Key 和用量管理**：按 [部署指南](deploy/public-gateway/README.md) 配置 New API 与 Caddy。WorkBuddy 保持在私网，由 New API 向用户分发独立令牌。
@@ -152,10 +154,14 @@ deepseek-v4.1-flash=global:deepseek-v4.1-flash
 
 - `pool.daily_credit_limit`：每账号每日积分预算，默认 `0` 关闭。
 - `pool.reserve_credits_by_uid`：按账号覆盖保留积分阈值；`pool.reserve_credits_soft` 只阻止新会话，允许已有会话继续，默认关闭。
-- `pool.expiring_today_first`：开启临期积分硬优先路由；`pool.expiring_first_days` 可设置 1–7 天窗口。
+- `pool.prefer_expiring` 默认开启。普通加权轮转会综合考虑到期时间和当天还需消耗的积分，达到当日目标后恢复普通权重。
+- `pool.expiring_today_first` 默认关闭。开启后，优先将新会话分配给即将到期的账号。`pool.expiring_first_days` 可设 1–7 天，未指定时为 7 天。`pool.expiring_first_min_total` 默认要求窗口内至少有 100 积分才入选。选中后会持续使用到窗口内的积分耗尽或账号不可用，期间可用到保留积分，仍受每日预算等限制。
+- 已绑定的会话默认沿用原账号。开启 `pool.expiring_first_bypass_sticky` 后，临期优先路由也会切换已有会话，可能降低缓存命中率。
 - 模型规则可按 N 日内积分到期同步挂入或摘除账号；告警支持积分到期提醒与额度池使用率阈值。
 
 到期桶分布在两次余额刷新之间是本地近似，实际积分以刷新后的上游返回为准。用量页增加会话成本和吐字速率统计，数字单位可切换英文或中文。
+
+用量页按内置的 DeepSeek 价格表估算等价费用，支持按模型查看和折算每亿 Token 成本。折算结果仅供参考。`GET /status` 的 `credits.today_used` 和 `credits.today_used_by_realm` 分别返回服务器本地当日合计和分区域消耗，只统计请求中实际返回的积分用量。
 
 ## 🎬 媒体生成：生图 / 改图 / 出视频 / MCP
 
